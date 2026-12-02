@@ -79,6 +79,19 @@ static void *make_thunk(uint64_t index) {
     return t;
 }
 
+static const struct com_method_impl *default_impls;
+void com_set_default_impls(const struct com_method_impl *impls) { default_impls = impls; }
+
+typedef __winfnc uint32_t (*qi_fn)(void *self, const umdf_guid *riid, void **out);
+void *com_driver_query(void *unk, const char *iface) {
+    const struct umdf_iface_info *info = umdf_iface_by_name(iface);
+    void *out = NULL;
+    if(!unk || !info) return NULL;
+    uint32_t hr = ((qi_fn) COM_VTBL(unk)[0])(unk, &info->iid, &out);
+    log_debug("[COM] il driver %s %s", hr == 0 ? "implementa" : "non implementa", iface);
+    return hr == 0 ? out : NULL;
+}
+
 static void *unimpl_thunk(int index) {
     static void *cache[64];
     if(!cache[index]) cache[index] = make_thunk(index);
@@ -105,6 +118,8 @@ struct com_view *com_obj_add(struct com_obj *obj, const char *iface, const struc
         else if(i == 1) vtbl[i] = &com_add_ref;
         else if(i == 2) vtbl[i] = &com_release;
         else vtbl[i] = unimpl_thunk(i);
+        for(const struct com_method_impl *im = default_impls; i > 2 && im && im->name; im++)
+            if(strcmp(im->name, m) == 0) vtbl[i] = im->fn;
         for(const struct com_method_impl *im = impls; im && im->name; im++)
             if(strcmp(im->name, m) == 0) vtbl[i] = im->fn;
     }

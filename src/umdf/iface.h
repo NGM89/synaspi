@@ -60,6 +60,12 @@ struct com_obj {
     int num_views;
     struct com_view views[COM_MAX_VIEWS];
     void *data;                        /* stato specifico dell'oggetto */
+
+    /* stato comune degli oggetti WDF (IWDFObject) */
+    void *wdf_context;
+    void *wdf_cleanup;                 /* IObjectCleanup* del driver */
+    void *wdf_lock;                    /* pthread_mutex_t* ricorsivo */
+    struct com_obj *wdf_parent;
 };
 
 struct com_method_impl {
@@ -71,6 +77,13 @@ struct com_obj *com_obj_new(const char *name, void *data);
 /* Aggiunge un'interfaccia; impls termina con {NULL, NULL}. Restituisce la vista. */
 struct com_view *com_obj_add(struct com_obj *obj, const char *iface, const struct com_method_impl *impls);
 struct com_view *com_obj_view(struct com_obj *obj, const char *iface);
+
+/* Implementazioni usate quando un'interfaccia ha un metodo con quel nome e l'oggetto
+ * non lo implementa (es. i metodi di IWDFObject comuni a tutti gli oggetti WDF). */
+void com_set_default_impls(const struct com_method_impl *impls);
+
+/* Chiede all'oggetto COM del driver l'interfaccia indicata (NULL se non c'è). */
+void *com_driver_query(void *unk, const char *iface);
 
 #define COM_THIS_OBJ(view) (((struct com_view *) (view))->obj)
 #define COM_THIS_DATA(view, type) ((type *) ((struct com_view *) (view))->obj->data)

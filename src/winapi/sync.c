@@ -52,6 +52,11 @@ __winfnc void InitializeCriticalSection(CRITICAL_SECTION *sect) {
 }
 WINAPI(InitializeCriticalSection)
 
+__winfnc BOOL InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *sect, DWORD spinCount) {
+    return InitializeCriticalSectionEx(sect, spinCount, 0);
+}
+WINAPI(InitializeCriticalSectionAndSpinCount)
+
 __winfnc void DeleteCriticalSection(CRITICAL_SECTION* sect) {
     //Destroy the mutex
     cant_fail_ret(pthread_mutex_destroy((pthread_mutex_t*) sect->LockSemaphore));
