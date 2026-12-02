@@ -8,5 +8,5 @@ cd "$(dirname "$0")/.." || exit 1
 log=${1:?file di log}
 # azzera solo i contatori di errore, conserva PairingData
 sed -i -E "/^(deviceInitializeFailures|SetOwnershipFailureCount|UpdateFirmwareFailureCount)\t/d" winroot/registry/*.props 2>/dev/null
-SYNASPI_TLS_OK=1 SYNASPI_ALLOW="${2:-}" SYNASPI_MAX_RESETS=3 SYNASPI_BACKEND=real timeout "${3:-120}" stdbuf -oL -eL ./build/probe > "$log" 2>&1
+SYNASPI_CAPTURE="${SYNASPI_CAPTURE:-0}" SYNASPI_TLS_OK=1 SYNASPI_ALLOW="${2:-}" SYNASPI_MAX_RESETS=3 SYNASPI_BACKEND=real timeout "${3:-120}" stdbuf -oL -eL ./build/probe > "$log" 2>&1
 echo "exit=$?"

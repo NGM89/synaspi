@@ -239,23 +239,22 @@ static bool cmd_allowed(uint8_t cmd) {
 
 const struct umdf_target_backend realhw_backend = {"reale", real_open, real_ioctl};
 
-/* --- interrupt: linea a livello attivo basso, letta con eventi di fronte di discesa
- * più un controllo di livello dopo ogni ISR (l'interrupt è a livello). */
+/* --- interrupt: il _CRS dichiara GpioInt(Level, ActiveLow) ma a runtime imposta
+ * GLVL=0 (attivo alto) e GTRG=1 (fronte): quindi è sul fronte di salita. Una chiamata
+ * all'ISR del driver per ogni fronte. */
 static void *irq_thread(void *arg) {
     struct gpiod_edge_event_buffer *buf = gpiod_edge_event_buffer_new(16);
     unsigned long n = 0;
     for(;;) {
-        int low = gpiod_line_request_get_value(irq_req, PIN_IRQ) == GPIOD_LINE_VALUE_INACTIVE;
-        if(!low) {
-            int r = gpiod_line_request_wait_edge_events(irq_req, 1000000000LL);
-            if(r > 0) gpiod_line_request_read_edge_events(irq_req, buf, 16);
-            continue;
+        int r = gpiod_line_request_wait_edge_events(irq_req, -1);
+        if(r <= 0) continue;
+        int k = gpiod_line_request_read_edge_events(irq_req, buf, 16);
+        for(int i = 0; i < k; i++) {
+            if(++n <= 40 || n % 100 == 0) log_info("[HW] %10.1f interrupt #%lu", now_ms(), n);
+            pthread_mutex_lock(umdf_obj_lock(umdf_dev.irq_view->obj));
+            umdf_dev.irq_cfg.OnInterruptIsr(umdf_dev.irq_view, 0, 0);
+            pthread_mutex_unlock(umdf_obj_lock(umdf_dev.irq_view->obj));
         }
-        if(++n <= 40 || n % 100 == 0) log_info("[HW] %10.1f interrupt #%lu", now_ms(), n);
-        pthread_mutex_lock(umdf_obj_lock(umdf_dev.irq_view->obj));
-        umdf_dev.irq_cfg.OnInterruptIsr(umdf_dev.irq_view, 0, 0);
-        pthread_mutex_unlock(umdf_obj_lock(umdf_dev.irq_view->obj));
-        usleep(2000); /* evita una tempesta se il driver non azzera subito la sorgente */
     }
     return NULL;
 }
@@ -265,7 +264,7 @@ void realhw_start_irq(void) {
     if(!chip && !(chip = gpiod_chip_open(GPIO_CHIP))) return;
     struct gpiod_line_settings *s = gpiod_line_settings_new();
     gpiod_line_settings_set_direction(s, GPIOD_LINE_DIRECTION_INPUT);
-    gpiod_line_settings_set_edge_detection(s, GPIOD_LINE_EDGE_FALLING);
+    gpiod_line_settings_set_edge_detection(s, GPIOD_LINE_EDGE_RISING);
     unsigned pin = PIN_IRQ;
     struct gpiod_line_config *lc = gpiod_line_config_new();
     gpiod_line_config_add_line_settings(lc, &pin, 1, s);

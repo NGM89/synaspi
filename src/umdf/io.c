@@ -392,7 +392,10 @@ uint32_t umdf_send_ioctl(ULONG code, const void *in, size_t in_size, void *out, 
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += timeout_ms / 1000;
     pthread_mutex_lock(&r->lock);
-    while(!r->completed) if(pthread_cond_timedwait(&r->cond, &r->lock, &ts) != 0) break;
+    while(!r->completed) {
+        if(timeout_ms < 0) pthread_cond_wait(&r->cond, &r->lock); /* attesa senza limite */
+        else if(pthread_cond_timedwait(&r->cond, &r->lock, &ts) != 0) break;
+    }
     bool done = r->completed;
     pthread_mutex_unlock(&r->lock);
     if(!done) { log_warn("[WinBio] IOCTL 0x%08x non completato entro %d ms", code, timeout_ms); return 0x800705B4u; }

@@ -4,6 +4,8 @@
 #include <string.h>
 #include <tudor/log.h>
 #include "loader.h"
+#include <sys/stat.h>
+#include <unistd.h>
 #include "stub.h"
 #include "winapi/api.h"
 #include "umdf/iface.h"
@@ -61,7 +63,7 @@ struct pending_ioctl {
 static void *ioctl_thread(void *arg) {
     struct pending_ioctl *p = arg;
     size_t info = 0;
-    uint32_t hr = umdf_send_ioctl(p->code, p->in, p->in_size, p->out, p->out_size, &info, 600000);
+    uint32_t hr = umdf_send_ioctl(p->code, p->in, p->in_size, p->out, p->out_size, &info, -1);
     winio_complete_overlapped(p->ovlp, hr == 0 ? STATUS_SUCCESS : 0xC0000001, info);
     free(p->in);
     free(p);
@@ -79,6 +81,8 @@ static NTSTATUS sensor_devctrl(void *ctx, OVERLAPPED *ovlp, ULONG code, const vo
 }
 static NTSTATUS sensor_cancel(void *ctx, OVERLAPPED *ovlp, void *op_ctx) { log_warn("[adattatore] annullamento richiesto"); return STATUS_SUCCESS; }
 static void sensor_cleanup(void *ctx, OVERLAPPED *ovlp, void *op_ctx) { }
+
+__winfnc DWORD WaitForSingleObject(HANDLE handle, DWORD timeout);
 
 static struct winmodule adapter_module = {.name = "synaBscAdapter.dll", .cmdline = "synaBscAdapter.dll", .environ = (const char *[]) {NULL}};
 
@@ -127,6 +131,37 @@ static int adapter_stage(void) {
         if(engine->Version.MajorVersion >= 4) STEP(engine->Activate(pl));
         STEP(sensor->QueryStatus(pl, &status));
         log_info("[adattatore] stato del sensore dopo il motore: %u", status);
+    }
+
+    /* --- acquisizione (SYNASPI_CAPTURE=N: N acquisizioni, attesa del dito senza limite) --- */
+    int n_capt = getenv("SYNASPI_CAPTURE") ? atoi(getenv("SYNASPI_CAPTURE")) : 0;
+    if(n_capt > 0) {
+        mkdir("captures", 0755);
+        STEP(sensor->SetMode(pl, 1 /* WINBIO_SENSOR_BASIC_MODE */));
+    }
+    for(int i = 1; i <= n_capt; i++) {
+        OVERLAPPED *ov = NULL;
+        STEP(sensor->StartCapture(pl, WINBIO_PURPOSE_VERIFY, &ov));
+        fprintf(stderr, "\n>>> [%d/%d] APPOGGIA IL DITO SUL LETTORE (attendo senza limite di tempo) <<<\n\n", i, n_capt);
+        log_info("[cattura] %d/%d: in attesa del dito (overlapped %p)", i, n_capt, ov);
+        if(ov && ov->hEvent) WaitForSingleObject(ov->hEvent, 0xFFFFFFFF);
+        log_info("[cattura] evento ricevuto, stato overlapped 0x%lx, %lu byte", (unsigned long) ov->Internal, (unsigned long) ov->InternalHigh);
+        ULONG reject = 0;
+        hr = sensor->FinishCapture(pl, &reject);
+        log_info("[cattura] FinishCapture -> 0x%08x, reject 0x%x", hr, reject);
+        fprintf(stderr, "\n>>> [%d/%d] puoi togliere il dito (esito 0x%08x, reject 0x%x) <<<\n\n", i, n_capt, hr, reject);
+        WINBIO_BIR *bir = NULL;
+        SIZE_T bsize = 0;
+        uint32_t he = sensor->ExportSensorData(pl, &bir, &bsize);
+        log_info("[cattura] ExportSensorData -> 0x%08x, %zu byte", he, (size_t) bsize);
+        if(he == 0 && bir && bsize) {
+            char fn[64];
+            snprintf(fn, sizeof(fn), "captures/campione-%02d.bir", i);
+            FILE *f = fopen(fn, "wb");
+            if(f) { fwrite(bir, 1, bsize, f); fclose(f); log_info("[cattura] salvato %s", fn); }
+            hexdump("[cattura] BIR", bir, bsize < 128 ? bsize : 128);
+        }
+        sleep(1);
     }
     return 0;
 }
