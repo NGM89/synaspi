@@ -98,6 +98,8 @@ static uint32_t real_open(const char *path) {
     return 0x80070002;
 }
 
+static bool cmd_allowed(uint8_t cmd);
+
 static void xfer_log(const char *dir, const uint8_t *b, uint32_t len) {
     char line[3 * 32 + 8];
     int n = 0;
@@ -161,6 +163,14 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
     if((code == UMDF_PSEUDO_WRITE && in && in_size) || (code == UMDF_PSEUDO_READ && out && out_size)) {
         bool wr = code == UMDF_PSEUDO_WRITE;
         size_t len = wr ? in_size : out_size;
+        if(wr) {
+            const uint8_t *b = in;
+            if(len < 2 || b[0] != 0x02 || !cmd_allowed(b[1])) {
+                xfer_log("BLOCCATO", b, len);
+                log_warn("[HW] comando 0x%02x NON inviato (non nella lista ammessa)", len >= 2 ? b[1] : 0);
+                return 0x80070005; /* E_ACCESSDENIED */
+            }
+        }
         if(len > 1 << 20) return 0x80070057;
         struct spi_ioc_transfer t = {.len = len};
         if(wr) t.tx_buf = (uintptr_t) in; else t.rx_buf = (uintptr_t) out;
@@ -175,6 +185,24 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
     }
     log_warn("[HW] IOCTL 0x%08x rifiutata (in %zu, out %zu)", code, in_size, out_size);
     return 0x80070001; /* ERROR_INVALID_FUNCTION */
+}
+
+/* Comandi del sensore ammessi (frame di scrittura "02 <cmd> ..."). Tutto il resto viene
+ * bloccato: in particolare scritture/cancellazioni della flash e il pairing.
+ *  0x01 versione, 0x19 info di avvio, 0x57 (lettura stato, 2 byte di argomento),
+ *  0x06 carica patch in RAM (tabella interna al driver), 0x1a scarica patch.
+ * SYNASPI_ALLOW="xx,yy" aggiunge comandi (esadecimali). */
+static bool cmd_allowed(uint8_t cmd) {
+    static const uint8_t base[] = {0x01, 0x19, 0x57, 0x06, 0x1a};
+    for(size_t i = 0; i < sizeof(base); i++) if(base[i] == cmd) return true;
+    const char *extra = getenv("SYNASPI_ALLOW");
+    if(extra) {
+        char buf[256], *save = NULL;
+        snprintf(buf, sizeof(buf), "%s", extra);
+        for(char *t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save))
+            if((uint8_t) strtoul(t, NULL, 16) == cmd) return true;
+    }
+    return false;
 }
 
 const struct umdf_target_backend realhw_backend = {"reale", real_open, real_ioctl};
