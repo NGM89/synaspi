@@ -7,7 +7,7 @@ DEV=spi-SYNA8007:00
 SYS=/sys/bus/spi/devices/$DEV
 case "$1" in
 up)
-    modprobe spidev
+    modprobe spidev bufsiz=65536
     echo spidev > $SYS/driver_override
     [ -e $SYS/driver ] || echo $DEV > /sys/bus/spi/drivers/spidev/bind
     sleep 0.5

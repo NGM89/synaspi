@@ -30,10 +30,13 @@ __winfnc BOOL CryptImportKey(struct crypt_provider *prov, const BLOBHEADER *data
     if(data_len < sizeof(BLOBHEADER)) { winerr_set_code(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
 
     //Allocate key
-    struct crypt_key *key = (struct crypt_key*) malloc(sizeof(struct crypt_key));
+    struct crypt_key *key = (struct crypt_key*) calloc(1, sizeof(struct crypt_key));
     if(!key) { winerr_set_errno(); return FALSE; }
     key->prov = prov;
     key->key_data = NULL;
+    key->alg = data->aiKeyAlg;
+    key->mode = 1; /* CRYPT_MODE_CBC */
+    key->padding = 1; /* PKCS5_PADDING */
 
     if(data->bType == type_PLAINTEXTKEYBLOB) {
         //Copy plaintext data

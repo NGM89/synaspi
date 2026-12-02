@@ -22,6 +22,11 @@ struct crypt_key {
 
     void *plain_data;
     size_t plain_size;
+
+    /* stato per le chiavi simmetriche (AES) */
+    ALG_ID alg;
+    DWORD mode, padding;
+    BYTE iv[16], iv_set[16];
 };
 
 extern struct crypt_provider crypt_prov_rsa_aes;
