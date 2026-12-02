@@ -5,6 +5,7 @@
 __winfnc BOOL CryptAcquireContextA(struct crypt_provider **prov, const char *cont_name, const char *prov_name, DWORD prov_type, DWORD flags) {
     switch(prov_type) {
         case PROV_RSA_AES: *prov = &crypt_prov_rsa_aes; return TRUE;
+        case PROV_RSA_FULL: return crypt_container_acquire(prov, cont_name, prov_name, prov_type, flags);
         default: {
             log_warn("CryptAcquireContextA | Couldn't find provider for container '%s' provider '%s' provider type 0x%x flags 0x%x", cont_name, prov_name, prov_type, flags);
             return FALSE;

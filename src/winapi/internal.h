@@ -20,6 +20,8 @@ struct win_sync_object {
 };
 
 DWORD win_wait_sync_obj(HANDLE handle, DWORD timeout);
+struct timespec;
+void win_abs_timeout(struct timespec *ts, DWORD timeout_ms);
 
 HANDLE win_create_event(const char *name, bool initial_state, bool manual_reset);
 void win_set_event(HANDLE evt);

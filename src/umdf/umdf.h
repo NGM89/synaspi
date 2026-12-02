@@ -58,14 +58,14 @@ typedef struct {
 
 struct umdf_queue {
     struct com_view *view;
-    void *callback, *ioctl_cb, *read_cb, *write_cb;
+    void *callback, *ioctl_cb, *read_cb, *write_cb, *create_cb, *default_cb;
     BOOL is_default;
 };
 
 struct umdf_device {
     struct com_view *driver_view;
     struct com_view *view, *view2, *view3;
-    void *callback, *pnp_hw2, *pnp_hw, *pnp, *pnp_smio;
+    void *callback, *pnp_hw2, *pnp_hw, *pnp, *pnp_smio, *file_cleanup, *file_close;
     int num_queues;
     struct umdf_queue queues[8];
     WUDF_INTERRUPT_CONFIG irq_cfg;
@@ -77,6 +77,7 @@ struct com_view *umdf_create_driver(void);
 struct com_view *umdf_create_device_init(void);
 struct com_view *umdf_create_resource_list(const char *name, CM_PARTIAL_RESOURCE_DESCRIPTOR *descs, int count);
 void umdf_irq_queue_workitem(void);
+uint32_t umdf_retrieve_property_store(const char16_t *service, int flags, void **out, int *disposition);
 
 /* io.c */
 struct com_view *umdf_create_memory(void *buf, size_t size); /* buf NULL = alloca */

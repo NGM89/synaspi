@@ -1,3 +1,5 @@
+#include <string.h>
+#include <time.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -86,6 +88,13 @@ __winfnc void LeaveCriticalSection(CRITICAL_SECTION *sect) {
 }
 WINAPI(LeaveCriticalSection)
 
+void win_abs_timeout(struct timespec *ts, DWORD timeout_ms) {
+    clock_gettime(CLOCK_REALTIME, ts);
+    ts->tv_sec += timeout_ms / 1000;
+    ts->tv_nsec += (long) (timeout_ms % 1000) * 1000000L;
+    if(ts->tv_nsec >= 1000000000L) { ts->tv_sec++; ts->tv_nsec -= 1000000000L; }
+}
+
 static pthread_rwlock_t events_lock = PTHREAD_RWLOCK_INITIALIZER;
 static struct sync_event {
     struct win_sync_object sync_obj;
@@ -125,8 +134,7 @@ static DWORD evt_wait(struct sync_event *evt, DWORD timeout) {
     while(!evt->state) {
         if(timeout != INFINITE) {
             struct timespec time;
-            time.tv_nsec = timeout * 10000000L;
-            time.tv_sec = timeout / 1000L;
+            win_abs_timeout(&time, timeout);
             int err = pthread_cond_timedwait(&evt->cond, &evt->lock, &time);
             if(err == ETIMEDOUT) {
                 res = WAIT_TIMEOUT;
@@ -190,6 +198,7 @@ void win_reset_event(HANDLE handle) {
 }
 
 __winfnc HANDLE CreateEventA(void *attrs, BOOL manual_reset, BOOL initial_state, const char *name) {
+    if(name) log_debug("[sync] CreateEventA(%s)", name);
     return win_create_event(name, initial_state, manual_reset);
 }
 WINAPI(CreateEventA);
@@ -217,6 +226,7 @@ __winfnc BOOL ResetEvent(HANDLE handle) {
 WINAPI(ResetEvent)
 
 __winfnc DWORD WaitForSingleObject(HANDLE handle, DWORD timeout) {
+    if(timeout) log_debug("[sync] WaitForSingleObject(%p, %d ms)", handle, (int) timeout);
     return win_wait_sync_obj(handle, timeout);
 }
 WINAPI(WaitForSingleObject)
@@ -350,3 +360,14 @@ WINAPI(TlsGetValue)
 
 __winfnc BOOL TlsSetValue(DWORD idx, void *data) { return FlsSetValue(idx, data); }
 WINAPI(TlsSetValue)
+__winfnc HANDLE OpenEventA(DWORD access, BOOL inherit, const char *name) {
+    log_debug("[sync] OpenEvent(%s)", name);
+    HANDLE h = NULL;
+    cant_fail_ret(pthread_rwlock_rdlock(&events_lock));
+    for(struct sync_event *e = events_head; e; e = e->next)
+        if(e->name && name && strcmp(e->name, name) == 0) { h = e->handle; break; }
+    cant_fail_ret(pthread_rwlock_unlock(&events_lock));
+    if(!h) winerr_set_code(2 /* ERROR_FILE_NOT_FOUND */);
+    return h;
+}
+WINAPI(OpenEventA)

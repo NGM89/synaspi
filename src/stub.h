@@ -18,4 +18,7 @@ void *create_import_stub(const char *lib, const char *name);
 void *create_wdf_stub(int num);
 #endif
 
+void *create_trace_stub(const char *name, void *target);
+void trace_dump(const char *title);
+
 #endif

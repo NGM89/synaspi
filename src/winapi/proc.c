@@ -320,6 +320,8 @@ __winfnc LONG UnhandledExceptionFilter(void *excep_pointers) {
 WINAPI(UnhandledExceptionFilter)
 
 __winfnc void Sleep(DWORD num_ms) {
+    { static __thread void *last; static __thread int n; void *ra = __builtin_return_address(0);
+      if(ra != last) { last = ra; n = 0; } if(n++ < 2) log_debug("[sync] Sleep(%u ms) chiamato da %p", num_ms, ra); }
     cant_fail(usleep((useconds_t) num_ms * 1000));
 }
 WINAPI(Sleep)

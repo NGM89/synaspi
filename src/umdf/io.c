@@ -81,9 +81,10 @@ static void *mem_ptr(struct com_view *v, WDFMEMORY_OFFSET *off, size_t *len) {
 
 /* --- liste di risorse ------------------------------------------------------------- */
 struct reslist { CM_PARTIAL_RESOURCE_DESCRIPTOR *descs; int count; };
-static __winfnc ULONG rl_count(struct com_view *v) { return ((struct reslist *) v->obj->data)->count; }
+static __winfnc ULONG rl_count(struct com_view *v) { log_debug("[UMDF] %s::GetCount", v->obj->name); return ((struct reslist *) v->obj->data)->count; }
 static __winfnc CM_PARTIAL_RESOURCE_DESCRIPTOR *rl_get(struct com_view *v, ULONG i) {
     struct reslist *r = v->obj->data;
+    log_debug("[UMDF] %s::GetDescriptor(%u)", v->obj->name, i);
     return i < (ULONG) r->count ? &r->descs[i] : NULL;
 }
 static const struct com_method_impl reslist_impls[] = {{"GetCount", rl_count}, {"GetDescriptor", rl_get}, {NULL, NULL}};

@@ -19,7 +19,7 @@ struct winmodule *winmodule_find(const char *name) {
 
     struct winmodule *module = NULL;
     for(struct winmodule *m = modules_head; m != NULL; m = m->next) {
-        if(strcmp(m->name, name) == 0) {
+        if(m->name && name && strcasecmp(m->name, name) == 0) {
             module = m;
             break;
         }
@@ -86,13 +86,21 @@ __winfnc BOOL FreeLibrary(HANDLE handle) {
 }
 WINAPI(FreeLibrary)
 
+static struct winmodule host_module = {.name = "WUDFHost.exe", .cmdline = "WUDFHost.exe", .environ = (const char *[]) {NULL}};
+static HANDLE host_handle(void) {
+    if(!host_module.handle) winmodule_register(&host_module);
+    return host_module.handle;
+}
+
 __winfnc HANDLE GetModuleHandleA(const char *name) {
+    if(!name) return host_handle(); /* NULL = eseguibile del processo */
     struct winmodule *module = (struct winmodule*) winmodule_find(name);
     return module ? module->handle : NULL;
 }
 WINAPI(GetModuleHandleA)
 
 __winfnc HANDLE GetModuleHandleW(const char16_t *name) {
+    if(!name) return host_handle();
     char *cname = winstr_to_str(name);
     struct winmodule *module = (struct winmodule*) winmodule_find(cname);
     free(cname);

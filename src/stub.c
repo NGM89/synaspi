@@ -93,3 +93,55 @@ void *create_wdf_stub(int num) {
     return slot;
 }
 #endif
+
+/* --- tracciamento delle chiamate alle API Windows (SYNASPI_TRACE=1) ------------------
+ * Ogni import risolto passa da un trampolino che salva i registri, annota il nome in
+ * un buffer circolare (solo operazioni intere, nessuna chiamata a libc, così i registri
+ * SSE del chiamante non vengono toccati) e salta alla funzione vera. */
+#define TRACE_RING 65536
+const char *volatile trace_ring[TRACE_RING];
+volatile unsigned long trace_pos;
+
+static void trace_note(const char *name) {
+    unsigned long p = __atomic_fetch_add(&trace_pos, 1, __ATOMIC_RELAXED);
+    trace_ring[p % TRACE_RING] = name;
+}
+
+#define TRACE_STUB_SIZE 64
+void *create_trace_stub(const char *name, void *target) {
+    static uint8_t *page;
+    static int used;
+    if(!page || used + TRACE_STUB_SIZE > STUB_PAGE_SIZE) {
+        page = mmap(NULL, STUB_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if(page == MAP_FAILED) abort();
+        used = 0;
+    }
+    uint8_t *s = page + used, *p = s;
+    used += TRACE_STUB_SIZE;
+    const uint8_t pre[] = {0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x08}; /* push rcx,rdx,r8,r9,rsi,rdi; sub rsp,8 */
+    memcpy(p, pre, sizeof(pre)); p += sizeof(pre);
+    encode_mov(p, 7, (uint64_t) strdup(name)); p += 10;          /* mov rdi, name */
+    encode_mov(p, 0, (uint64_t) &trace_note); p += 10;           /* mov rax, trace_note */
+    *p++ = 0xFF; *p++ = 0xD0;                                     /* call rax */
+    const uint8_t post[] = {0x48, 0x83, 0xC4, 0x08, 0x5F, 0x5E, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59}; /* add rsp,8; pop rdi,rsi,r9,r8,rdx,rcx */
+    memcpy(p, post, sizeof(post)); p += sizeof(post);
+    encode_mov(p, 0, (uint64_t) target); p += 10;                /* mov rax, target */
+    *p++ = 0xFF; *p++ = 0xE0;                                     /* jmp rax */
+    return s;
+}
+
+void trace_dump(const char *title) {
+    unsigned long end = trace_pos, start = end > TRACE_RING ? end - TRACE_RING : 0;
+    const char *prev = NULL;
+    unsigned long rep = 0;
+    log_info("=== traccia API: %s (%lu chiamate) ===", title, end - start);
+    for(unsigned long i = start; i <= end; i++) {
+        const char *n = i < end ? trace_ring[i % TRACE_RING] : NULL;
+        if(n == prev) { rep++; continue; }
+        if(prev) log_info("  %s%s", prev, rep > 1 ? (rep > 9 ? " (x molte)" : " (ripetuta)") : "");
+        if(prev && rep > 1) log_info("    ^ %lu volte", rep);
+        prev = n;
+        rep = 1;
+    }
+    trace_pos = 0;
+}

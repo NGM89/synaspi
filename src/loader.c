@@ -26,7 +26,14 @@ static void unresolved_stub() {
 static void *resolve_import(const char *lib, const char *name) {
     //Try to resolve the import
     void *winapi = resolve_windows_api(name);
-    if(winapi) return winapi;
+    if(winapi) {
+        static int trace = -1;
+        if(trace < 0) trace = getenv("SYNASPI_TRACE") != NULL;
+        /* le funzioni che leggono i registri del chiamante non vanno avvolte */
+        if(trace && strcmp(name, "RtlCaptureContext") && strcmp(name, "RtlLookupFunctionEntry") && strcmp(name, "RtlVirtualUnwind"))
+            return create_trace_stub(name, winapi);
+        return winapi;
+    }
 
     //Return a stub
     log_verbose("Couldn't resolve import %s@%s", name, lib);

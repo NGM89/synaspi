@@ -80,6 +80,7 @@ static void *thread_entry(void *arg) {
 }
 
 __winfnc HANDLE CreateThread(void *security_attrs, SIZE_T stack_size, THREAD_START_ROUTINE *start_proc, void *param, DWORD flags, DWORD *id) {
+    log_debug("[thread] CreateThread(start=%p, param=%p, flags=0x%x)", start_proc, param, flags);
     //Allocate thread
     struct win_thread *thread = (struct win_thread*) malloc(sizeof(struct win_thread));
     if(!thread) { winerr_set_errno(); return NULL; }

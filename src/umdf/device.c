@@ -65,7 +65,12 @@ static uint32_t copy_wstr(char16_t *buf, DWORD *size, const char *s) {
 #define DEVICE_INSTANCE_ID "ACPI\\SYNA8007\\1"
 static __winfnc uint32_t di_instance_id(struct com_view *v, char16_t *buf, DWORD *size) { return copy_wstr(buf, size, DEVICE_INSTANCE_ID); }
 
+static __winfnc uint32_t di_prop_store(struct com_view *v, const char16_t *svc, int flags, void **out, int *disp) {
+    return umdf_retrieve_property_store(svc, flags, out, disp);
+}
+
 static const struct com_method_impl devinit_impls[] = {
+    {"RetrieveDevicePropertyStore", di_prop_store},
     {"SetFilter", di_set_filter},
     {"SetLockingConstraint", di_set_locking},
     {"SetPowerPolicyOwnership", di_set_ppo},
@@ -154,6 +159,10 @@ static __winfnc uint32_t dev_device_name(struct com_view *v, char16_t *buf, DWOR
     return hr;
 }
 
+static __winfnc uint32_t dev_prop_store(struct com_view *v, const char16_t *svc, int flags, void **out, int *disp) {
+    return umdf_retrieve_property_store(svc, flags, out, disp);
+}
+
 static __winfnc uint32_t dev_create_queue(struct com_view *v, void *cb, BOOL is_default, int dispatch, BOOL power_managed, BOOL zero_len, void **out) {
     static const char *names[] = {"IoQueue0", "IoQueue1", "IoQueue2", "IoQueue3", "IoQueue4", "IoQueue5", "IoQueue6", "IoQueue7"};
     if(umdf_dev.num_queues >= 8) return E_OUTOFMEMORY;
@@ -166,6 +175,12 @@ static __winfnc uint32_t dev_create_queue(struct com_view *v, void *cb, BOOL is_
     umdf_dev.queues[idx].ioctl_cb = com_driver_query(cb, "IQueueCallbackDeviceIoControl");
     umdf_dev.queues[idx].read_cb = com_driver_query(cb, "IQueueCallbackRead");
     umdf_dev.queues[idx].write_cb = com_driver_query(cb, "IQueueCallbackWrite");
+    umdf_dev.queues[idx].create_cb = com_driver_query(cb, "IQueueCallbackCreate");
+    umdf_dev.queues[idx].default_cb = com_driver_query(cb, "IQueueCallbackDefaultIoHandler");
+    com_driver_query(cb, "IQueueCallbackIoStop");
+    com_driver_query(cb, "IQueueCallbackIoResume");
+    com_driver_query(cb, "IFileCallbackCleanup");
+    com_driver_query(cb, "IFileCallbackClose");
     log_info("[UMDF] CreateIoQueue -> %s (predefinita=%d, dispatch=%d, ioctl=%s)", o->name, is_default, dispatch,
              umdf_dev.queues[idx].ioctl_cb ? "sì" : "no");
     *out = qv;
@@ -230,6 +245,7 @@ static const struct com_method_impl device_impls[] = {
     {"GetDriver", dev_get_driver},
     {"RetrieveDeviceInstanceId", dev_instance_id},
     {"RetrieveDeviceName", dev_device_name},
+    {"RetrieveDevicePropertyStore", dev_prop_store},
     {"CreateIoQueue", dev_create_queue},
     {"GetDefaultIoQueue", dev_get_default_queue},
     {"ConfigureRequestDispatching", dev_cfg_dispatch},
@@ -245,6 +261,7 @@ static const struct com_method_impl device2_impls[] = {
     {"GetDriver", dev_get_driver},
     {"RetrieveDeviceInstanceId", dev_instance_id},
     {"RetrieveDeviceName", dev_device_name},
+    {"RetrieveDevicePropertyStore", dev_prop_store},
     {"CreateIoQueue", dev_create_queue},
     {"GetDefaultIoQueue", dev_get_default_queue},
     {"ConfigureRequestDispatching", dev_cfg_dispatch},
@@ -265,6 +282,7 @@ static const struct com_method_impl device3_impls[] = {
     {"GetDriver", dev_get_driver},
     {"RetrieveDeviceInstanceId", dev_instance_id},
     {"RetrieveDeviceName", dev_device_name},
+    {"RetrieveDevicePropertyStore", dev_prop_store},
     {"CreateIoQueue", dev_create_queue},
     {"GetDefaultIoQueue", dev_get_default_queue},
     {"ConfigureRequestDispatching", dev_cfg_dispatch},
@@ -296,6 +314,11 @@ static __winfnc uint32_t drv_create_device(struct com_view *v, void *init, void 
     umdf_dev.pnp_hw = com_driver_query(cb, "IPnpCallbackHardware");
     umdf_dev.pnp = com_driver_query(cb, "IPnpCallback");
     umdf_dev.pnp_smio = com_driver_query(cb, "IPnpCallbackSelfManagedIo");
+    umdf_dev.file_cleanup = com_driver_query(cb, "IFileCallbackCleanup");
+    umdf_dev.file_close = com_driver_query(cb, "IFileCallbackClose");
+    com_driver_query(cb, "IPowerPolicyCallbackWakeFromS0");
+    com_driver_query(cb, "IPowerPolicyCallbackWakeFromSx");
+    com_driver_query(cb, "IQueueCallbackCreate");
     log_info("[UMDF] CreateDevice riuscita");
     *out = umdf_dev.view;
     return S_OK;

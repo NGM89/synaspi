@@ -25,6 +25,7 @@ struct crypt_key {
 };
 
 extern struct crypt_provider crypt_prov_rsa_aes;
+BOOL crypt_container_acquire(struct crypt_provider **prov, const char *cont_name, const char *prov_name, DWORD prov_type, DWORD flags);
 
 struct crypt_hash_algorithm;
 struct crypt_hash;
