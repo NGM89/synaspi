@@ -175,7 +175,26 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
         size_t len = wr ? in_size : out_size;
         if(wr) {
             const uint8_t *b = in;
-            if(len < 2 || b[0] != 0x02 || !cmd_allowed(b[1])) {
+            extern uint8_t crypt_last_plain[64];
+            extern DWORD crypt_last_plain_len;
+            bool tls = len >= 6 && b[0] == 0x02 && b[2] == 0x03 && b[3] == 0x03 && b[1] >= 0x14 && b[1] <= 0x17;
+            if(tls && b[1] != 0x17) {
+                log_info("[HW] record TLS di controllo (tipo 0x%02x)", b[1]); /* handshake, change cipher spec, alert */
+            } else if(tls) {
+                uint8_t inner = crypt_last_plain_len ? crypt_last_plain[0] : 0;
+                log_info("[HW] record TLS dati: comando interno 0x%02x", inner);
+                bool ok = crypt_last_plain_len && (cmd_allowed(inner) || inner == 0x07);
+                if(inner == 0x08) { /* poke: solo registri volatili 0x8xxxxxxx */
+                    uint32_t addr = crypt_last_plain[1] | crypt_last_plain[2] << 8 | crypt_last_plain[3] << 16 | (uint32_t) crypt_last_plain[4] << 24;
+                    ok = crypt_last_plain_len >= 5 && (addr & 0xF0000000u) == 0x80000000u;
+                    log_info("[HW]   poke all'indirizzo 0x%08x %s", addr, ok ? "(registro, ammesso)" : "(NON ammesso)");
+                }
+                if(!getenv("SYNASPI_TLS_OK") || !ok) {
+                    xfer_log("BLOCCATO", b, len);
+                    log_warn("[HW] comando TLS interno 0x%02x NON inviato", inner);
+                    return 0x80070005;
+                }
+            } else if(len < 2 || b[0] != 0x02 || !cmd_allowed(b[1])) {
                 xfer_log("BLOCCATO", b, len);
                 log_warn("[HW] comando 0x%02x NON inviato (non nella lista ammessa)", len >= 2 ? b[1] : 0);
                 return 0x80070005; /* E_ACCESSDENIED */
@@ -200,10 +219,13 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
 /* Comandi del sensore ammessi (frame di scrittura "02 <cmd> ..."). Tutto il resto viene
  * bloccato: in particolare scritture/cancellazioni della flash e il pairing.
  *  0x01 versione, 0x19 info di avvio, 0x57 (lettura stato, 2 byte di argomento),
- *  0x06 carica patch in RAM (tabella interna al driver), 0x1a scarica patch.
+ *  0x06 carica patch in RAM (tabella interna al driver), 0x1a scarica patch,
+ *  0x44 canale TLS, 0x75 stato (10 byte), 0x6f interrogazione (>=4 KB), 0x02 configurazione
+ *  di acquisizione ("line update"), 0x51 lettura buffer. Dentro TLS anche 0x07 (peek) e 0x08
+ *  (poke, solo registri 0x8xxxxxxx). Il pairing (0x4f, 0x50) va abilitato esplicitamente.
  * SYNASPI_ALLOW="xx,yy" aggiunge comandi (esadecimali). */
 static bool cmd_allowed(uint8_t cmd) {
-    static const uint8_t base[] = {0x01, 0x19, 0x57, 0x06, 0x1a};
+    static const uint8_t base[] = {0x01, 0x19, 0x57, 0x06, 0x1a, 0x44, 0x75, 0x6f, 0x02, 0x51};
     for(size_t i = 0; i < sizeof(base); i++) if(base[i] == cmd) return true;
     const char *extra = getenv("SYNASPI_ALLOW");
     if(extra) {

@@ -152,6 +152,11 @@ __winfnc BOOL CryptExportKey(struct crypt_key *key, struct crypt_key *exp_key, D
 }
 WINAPI(CryptExportKey)
 
+/* ultimo testo in chiaro cifrato: il backend hardware lo usa per sapere quale comando
+ * viaggia dentro il record TLS successivo */
+uint8_t crypt_last_plain[64];
+DWORD crypt_last_plain_len;
+
 static BOOL aes_run(struct crypt_key *k, bool enc, BOOL final, BYTE *data, DWORD *len, DWORD buf_len) {
     const EVP_CIPHER *c = aes_cipher(k);
     if(!c) { log_warn("[crypt] chiave non AES (alg 0x%x, %zu byte)", k->alg, k->plain_size); winerr_set_code(NTE_NOT_SUPPORTED); return FALSE; }
@@ -163,7 +168,14 @@ static BOOL aes_run(struct crypt_key *k, bool enc, BOOL final, BYTE *data, DWORD
         if(buf_len < need) { *len = need; winerr_set_code(ERROR_MORE_DATA); return FALSE; }
     }
     if(!pad && in % 16) { winerr_set_code(0x80090004); /* NTE_BAD_LEN */ return FALSE; }
-    BYTE last[16];
+    if(enc && data) {
+        crypt_last_plain_len = in < sizeof(crypt_last_plain) ? in : sizeof(crypt_last_plain);
+        memcpy(crypt_last_plain, data, crypt_last_plain_len);
+        char hex[3 * 24 + 1]; int n = 0;
+        for(DWORD i = 0; i < in && i < 24; i++) n += sprintf(hex + n, "%02x ", data[i]);
+        log_info("[crypt] in chiaro (%u byte): %s", in, hex);
+    }
+    BYTE last[16] = {0};
     if(!enc && in >= 16) memcpy(last, data + in - 16, 16);
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     int o1 = 0, o2 = 0;
