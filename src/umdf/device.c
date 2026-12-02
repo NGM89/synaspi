@@ -11,6 +11,8 @@
 struct umdf_device umdf_dev;
 
 /* --- IWDFObject: metodi comuni ----------------------------------------------- */
+static pthread_mutex_t *obj_lock(struct com_obj *o);
+pthread_mutex_t *umdf_obj_lock(struct com_obj *o) { return obj_lock(o); }
 static pthread_mutex_t *obj_lock(struct com_obj *o) {
     if(!o->wdf_lock) {
         pthread_mutexattr_t a;

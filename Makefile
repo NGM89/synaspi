@@ -1,6 +1,6 @@
 CC      := gcc
 CFLAGS  := -O1 -g -Wall -Wno-unused -D_GNU_SOURCE -DDBGIMPORT -Isrc -Iinc
-LDFLAGS := -Wl,-z,noexecstack -lcrypto -lpthread
+LDFLAGS := -Wl,-z,noexecstack -lcrypto -lpthread -lgpiod
 SRC     := $(wildcard src/*.c src/pe/*.c src/winapi/*.c src/winapi/*/*.c src/umdf/*.c) tools/probe.c
 OBJ     := $(SRC:%.c=build/%.o)
 

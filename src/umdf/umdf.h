@@ -77,6 +77,9 @@ struct com_view *umdf_create_driver(void);
 struct com_view *umdf_create_device_init(void);
 struct com_view *umdf_create_resource_list(const char *name, CM_PARTIAL_RESOURCE_DESCRIPTOR *descs, int count);
 void umdf_irq_queue_workitem(void);
+pthread_mutex_t *umdf_obj_lock(struct com_obj *o);
+extern const struct umdf_target_backend realhw_backend;
+void realhw_start_irq(void);
 uint32_t umdf_retrieve_property_store(const char16_t *service, int flags, void **out, int *disposition);
 
 /* io.c */
@@ -87,6 +90,9 @@ uint32_t umdf_send_ioctl(ULONG code, const void *in, size_t in_size, void *out, 
 
 /* Backend dei target remoti (il bus SPI): riceve gli IOCTL che il driver invia.
  * Restituisce un HRESULT e il numero di byte prodotti in *info. */
+/* codici fittizi con cui le richieste di lettura/scrittura arrivano al backend */
+#define UMDF_PSEUDO_WRITE 0xFFFF0004u
+#define UMDF_PSEUDO_READ 0xFFFF0003u
 struct umdf_target_backend {
     const char *name;
     uint32_t (*open)(const char *path);

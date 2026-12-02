@@ -42,6 +42,8 @@ static uint32_t fake_ioctl(ULONG code, const void *in, size_t in_size, void *out
         }
         return S_OK;
     }
+    if(code == UMDF_PSEUDO_WRITE) { hexdump("[SPI finto]  W> sensore", in, in_size < 64 ? in_size : 64); *info = in_size; return S_OK; }
+    if(code == UMDF_PSEUDO_READ) { memset(out, 0, out_size); log_info("[SPI finto]  R< sensore %zu byte (zeri)", out_size); *info = out_size; return S_OK; }
     log_info("[SPI finto] IOCTL 0x%08x, in %zu byte, out %zu byte", code, in_size, out_size);
     if(in) hexdump("[SPI finto]   in", in, in_size < 256 ? in_size : 256);
     if(out) memset(out, 0, out_size);
@@ -177,6 +179,8 @@ int main(int argc, char **argv) {
     if(hr) return 1;
 
     umdf_target_backend = &fake_spi;
+    bool real_hw = getenv("SYNASPI_BACKEND") && !strcmp(getenv("SYNASPI_BACKEND"), "real");
+    if(real_hw) { umdf_target_backend = &realhw_backend; log_warn("*** backend HARDWARE REALE ***"); }
     struct com_view *drv_v = umdf_create_driver();
     hr = ((de_OnInitialize) COM_VTBL(entry)[3])(entry, drv_v);
     log_info("IDriverEntry::OnInitialize -> 0x%08x", hr);
@@ -207,6 +211,7 @@ int main(int argc, char **argv) {
 
     if(umdf_dev.pnp_hw2) {
         hr = ((hw2_OnPrepareHardware) COM_VTBL(umdf_dev.pnp_hw2)[3])(umdf_dev.pnp_hw2, umdf_dev.view3, raw, trans);
+        if(real_hw) realhw_start_irq();
         log_info("IPnpCallbackHardware2::OnPrepareHardware -> 0x%08x", hr);
     } else if(umdf_dev.pnp_hw) {
         hr = ((hw_OnPrepareHardware) COM_VTBL(umdf_dev.pnp_hw)[3])(umdf_dev.pnp_hw, umdf_dev.view);

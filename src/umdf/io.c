@@ -118,7 +118,10 @@ struct wdfreq {
 
 static __winfnc uint32_t cp_status(struct com_view *v) { return ((struct wdfreq *) v->obj->data)->status; }
 static __winfnc ULONG_PTR cp_info(struct com_view *v) { return ((struct wdfreq *) v->obj->data)->info; }
-static __winfnc int cp_type(struct com_view *v) { return 9; /* WdfRequestDeviceIoControl */ }
+static __winfnc int cp_type(struct com_view *v) {
+    int t = ((struct wdfreq *) v->obj->data)->type;
+    return t == REQ_READ ? 3 : t == REQ_WRITE ? 4 : 9; /* WdfRequestRead / Write / DeviceIoControl */
+}
 static __winfnc void cp_ioctl_params(struct com_view *v, ULONG *code, void **in, SIZE_T *in_off, void **out, SIZE_T *out_off, SIZE_T *out_bytes) {
     struct wdfreq *r = v->obj->data;
     if(code) *code = r->ioctl;
@@ -220,14 +223,15 @@ static __winfnc uint32_t req_send(struct com_view *v, struct com_view *target, U
     void *in = mem_ptr(r->in_mem, r->has_in_off ? &r->in_off : NULL, &in_len);
     void *out = mem_ptr(r->out_mem, r->has_out_off ? &r->out_off : NULL, &out_len);
 
-    if(r->type != REQ_IOCTL) {
+    ULONG code = r->type == REQ_IOCTL ? r->ioctl : r->type == REQ_WRITE ? UMDF_PSEUDO_WRITE : r->type == REQ_READ ? UMDF_PSEUDO_READ : 0;
+    if(!code) {
         log_warn("[UMDF] Send di una richiesta di tipo %d non gestita", r->type);
         r->status = E_NOTIMPL;
     } else if(!umdf_target_backend) {
         r->status = E_FAIL;
     } else {
         r->info = 0;
-        r->status = umdf_target_backend->ioctl(r->ioctl, in, in_len, out, out_len, &r->info);
+        r->status = umdf_target_backend->ioctl(code, in, in_len, out, out_len, &r->info);
     }
 
     if(flags & WDF_REQUEST_SEND_OPTION_SYNCHRONOUS) return r->status;
@@ -325,7 +329,28 @@ static __winfnc uint32_t rt_format_ioctl(struct com_view *v, struct com_view *re
     return S_OK;
 }
 
+static __winfnc uint32_t rt_format_rw(struct com_view *req, int type, struct com_view *mem, WDFMEMORY_OFFSET *off) {
+    struct wdfreq *r = req->obj->data;
+    r->type = type;
+    r->in_mem = type == REQ_WRITE ? mem : NULL;
+    r->out_mem = type == REQ_READ ? mem : NULL;
+    r->has_in_off = r->has_out_off = false;
+    if(off) {
+        if(type == REQ_WRITE) { r->in_off = *off; r->has_in_off = true; }
+        else { r->out_off = *off; r->has_out_off = true; }
+    }
+    return S_OK;
+}
+static __winfnc uint32_t rt_format_read(struct com_view *v, struct com_view *req, void *file, struct com_view *mem, WDFMEMORY_OFFSET *off, int64_t *dev_off) {
+    return rt_format_rw(req, REQ_READ, mem, off);
+}
+static __winfnc uint32_t rt_format_write(struct com_view *v, struct com_view *req, void *file, struct com_view *mem, WDFMEMORY_OFFSET *off, int64_t *dev_off) {
+    return rt_format_rw(req, REQ_WRITE, mem, off);
+}
+
 static const struct com_method_impl rt_impls[] = {
+    {"FormatRequestForRead", rt_format_read},
+    {"FormatRequestForWrite", rt_format_write},
     {"OpenFileByName", rt_open_by_name},
     {"Close", rt_close},
     {"Start", rt_start},

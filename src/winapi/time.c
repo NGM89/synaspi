@@ -15,7 +15,7 @@ __winfnc BOOL QueryPerformanceCounter(uint64_t *counter) {
         return FALSE;
     }
 
-    *counter = time.tv_sec * 1000000lu + time.tv_nsec;
+    *counter = time.tv_sec * 1000000000lu + time.tv_nsec; /* ns, coerente con QueryPerformanceFrequency = 1e9 */
     return TRUE;
 }
 WINAPI(QueryPerformanceCounter)
@@ -23,7 +23,7 @@ WINAPI(QueryPerformanceCounter)
 __winfnc DWORD GetTickCount() {
     uint64_t counter;
     if(!QueryPerformanceCounter(&counter)) { log_error("QueryPerformanceCounter failed!"); abort(); }
-    return (DWORD) counter;
+    return (DWORD) (counter / 1000000); /* millisecondi */
 }
 WINAPI(GetTickCount)
 
