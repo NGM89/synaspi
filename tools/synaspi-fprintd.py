@@ -178,6 +178,7 @@ class Device(dbus.service.Object):
         self.backend_busy = False
         self.pending = None      # comando da inviare quando il backend si libera
         self.watch = None
+        self.stopping = False
         self.backend = Backend(self._event, self._backend_exit)
         self.backend.start()
 
@@ -287,6 +288,9 @@ class Device(dbus.service.Object):
             self._send_op(p)
 
     def _backend_exit(self, code):
+        if self.stopping:
+            log(f"backend uscito con codice {code}")
+            return
         log(f"backend uscito con codice {code}: lo riavvio fra 3 s")
         if self.action == "enroll":
             self.EnrollStatus("enroll-disconnected", True)
@@ -471,12 +475,21 @@ def main():
 
     def stop(*_):
         log("arresto")
-        if dev.backend.proc and dev.backend.proc.poll() is None:
-            dev.backend.proc.terminate()
+        dev.stopping = True  # niente riavvio automatico del backend
         loop.quit()
+        if dev.backend.proc and dev.backend.proc.poll() is None:
+            try:
+                dev.backend.proc.terminate()
+            except OSError as e:  # in ogni caso systemd manda SIGTERM a tutto il gruppo
+                log(f"impossibile fermare il backend: {e}")
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     loop.run()
+    if dev.backend.proc:
+        try:
+            dev.backend.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            dev.backend.proc.kill()
 
 
 if __name__ == "__main__":

@@ -22,7 +22,8 @@ RestartSec=5
 
 # The D-Bus front-end runs as root (polkit checks on behalf of other users); the backend that
 # executes the Windows driver code is started as the unprivileged "synaspi" user.
-CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL
+TimeoutStopSec=15
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/synaspi
