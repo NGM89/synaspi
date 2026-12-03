@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* Contenitori di chiavi CryptoAPI persistenti (PROV_RSA_FULL), es. "VFS key container".
  * Ogni contenitore è una cartella sotto winroot/c/ProgramData/Microsoft/Crypto/RSA/. */
 #include <stdlib.h>
@@ -190,6 +191,15 @@ static BOOL aes_run(struct crypt_key *k, bool enc, BOOL final, BYTE *data, DWORD
     else if(enc) memcpy(k->iv, data + *len - 16, 16);
     else memcpy(k->iv, last, 16);
     log_debug("[crypt] Crypt%s AES-%zu %s: %u -> %u byte", enc ? "Encrypt" : "Decrypt", k->plain_size * 8, k->mode == CRYPT_MODE_ECB ? "ECB" : "CBC", in, *len);
+    /* SYNASPI_DUMP_DIR: salva i blocchi decifrati grandi (immagini del sensore) per analisi */
+    const char *dump = getenv("SYNASPI_DUMP_DIR");
+    if(!enc && dump && *dump && *len >= 4096) {
+        static int seq;
+        char fn[512];
+        snprintf(fn, sizeof(fn), "%s/dec-%03d-%u.bin", dump, ++seq, *len);
+        FILE *f = fopen(fn, "wb");
+        if(f) { fwrite(data, 1, *len, f); fclose(f); log_info("[crypt] salvato %s", fn); }
+    }
     return TRUE;
 }
 
