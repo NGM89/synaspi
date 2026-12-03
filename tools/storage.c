@@ -219,3 +219,16 @@ WINBIO_STORAGE_INTERFACE *probe_storage_interface(void) {
     s->NotifyDatabaseChange = st_notify;
     return s;
 }
+
+/* --- accesso diretto per il servizio (elenco ed eliminazione dei dita di un'identità) --- */
+int storage_list(const WINBIO_IDENTITY *id, UCHAR *subs, int max) {
+    if(!recs) db_load();
+    int n = 0;
+    for(size_t i = 0; i < nrecs && n < max; i++)
+        if(id_match(id, &recs[i].id)) subs[n++] = recs[i].sub;
+    return n;
+}
+int storage_delete(const WINBIO_IDENTITY *id, UCHAR sub) {
+    if(!recs) db_load();
+    return st_delete(NULL, (WINBIO_IDENTITY *) id, sub) == S_OK;
+}

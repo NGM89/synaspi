@@ -14,6 +14,7 @@
 #include "umdf/winbio.h"
 #include <pthread.h>
 #include <stdarg.h>
+#include <time.h>
 
 #define DLL_PROCESS_ATTACH 1
 typedef __winfnc BOOL (*api_DllMain)(HANDLE, int, void *);
@@ -206,6 +207,210 @@ static void hook_driver_log(uint8_t *base) {
     log_info("[driver] registro interno deviato");
 }
 
+/* ===================== modalità servizio =====================
+ * SYNASPI_SERVER_FD=N: il programma resta attivo e riceve comandi testuali (una riga ciascuno)
+ * dal descrittore N (un socket), usato dal servizio D-Bus compatibile con fprintd.
+ *   ENROLL <id32hex> <dito 1-10>   -> STAGE n ... ENROLLED | FAIL motivo | CANCELED
+ *   VERIFY <id32hex> <dito|0>      -> RETRY motivo ... MATCH | NOMATCH | FAIL motivo | CANCELED
+ *   CANCEL                         -> (l'operazione in corso termina con CANCELED)
+ *   LIST <id32hex>                 -> FINGERS d1 d2 ...
+ *   DELETE <id32hex> <dito|0>      -> OK | NONE
+ *   PING                           -> PONG
+ * Eventi spontanei: READY (all'avvio), BUSY (comando rifiutato: operazione già in corso). */
+int storage_list(const WINBIO_IDENTITY *id, UCHAR *subs, int max);
+int storage_delete(const WINBIO_IDENTITY *id, UCHAR sub);
+
+static int srv_fd = -1;
+static pthread_mutex_t srv_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile int srv_busy, srv_cancel;
+
+static void srv_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm;
+    localtime_r(&ts.tv_sec, &tm);
+    pthread_mutex_lock(&LOG_LOCK);
+    fprintf(stderr, "%02d:%02d:%02d [servizio] ", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    pthread_mutex_unlock(&LOG_LOCK);
+    va_end(ap);
+}
+
+static void ev(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    srv_log("-> %s", buf);
+    pthread_mutex_lock(&srv_lock);
+    dprintf(srv_fd, "%s\n", buf);
+    pthread_mutex_unlock(&srv_lock);
+}
+
+static bool parse_id(const char *hex, WINBIO_IDENTITY *id) {
+    memset(id, 0, sizeof(*id));
+    id->Type = WINBIO_ID_TYPE_GUID;
+    uint8_t *g = (uint8_t *) &id->TemplateGuid;
+    if(!hex || strlen(hex) != 32) return false;
+    for(int i = 0; i < 16; i++) if(sscanf(hex + 2 * i, "%2hhx", &g[i]) != 1) return false;
+    return true;
+}
+
+struct srv_op { WINBIO_PIPELINE *pl; char cmd[16]; WINBIO_IDENTITY id; UCHAR finger; };
+
+/* acquisizione per il servizio: 0 = dito letto, 1 = annullata, 2 = errore del sensore (già ripristinato) */
+static int srv_capture(WINBIO_PIPELINE *pl, UCHAR purpose, const char *what) {
+    ULONG reject = 0;
+    uint32_t hr = capture_once(pl, purpose, what, &reject);
+    if(srv_cancel) return 1;
+    if(hr) { srv_log("acquisizione fallita (0x%08x): ripristino il sensore", hr); recover(pl); return srv_cancel ? 1 : 2; }
+    return 0;
+}
+
+static void srv_enroll(struct srv_op *op) {
+    WINBIO_PIPELINE *pl = op->pl;
+    WINBIO_SENSOR_INTERFACE *sensor = pl->SensorInterface;
+    WINBIO_ENGINE_INTERFACE *engine = pl->EngineInterface;
+    uint32_t hr = engine->CreateEnrollment(pl);
+    if(hr) { ev("FAIL create-0x%08x", hr); return; }
+    int stages = 0, fails = 0, done = 0;
+    for(int i = 1; i <= 40 && !done; i++) {
+        char what[48];
+        snprintf(what, sizeof(what), "registrazione, appoggio %d", i);
+        int c = srv_capture(pl, WINBIO_PURPOSE_ENROLL, what);
+        if(c == 1) { engine->DiscardEnrollment(pl); ev("CANCELED"); return; }
+        if(c == 2) { if(++fails >= 4) { engine->DiscardEnrollment(pl); ev("FAIL device"); return; } ev("RETRY remove-and-retry"); continue; }
+        fails = 0;
+        ULONG reject = 0;
+        hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_ENROLL, 0x20, &reject);
+        if(hr) { ev("RETRY retry-scan"); continue; }
+        hr = engine->UpdateEnrollment(pl, &reject);
+        srv_log("UpdateEnrollment -> 0x%08x, reject 0x%x", hr, reject);
+        if(hr == 0x00090001 /* WINBIO_I_MORE_DATA */) ev("STAGE %d", ++stages);
+        else if(hr == 0) done = 1;
+        else ev("RETRY retry-scan");
+        if(!done) lift_pause();
+        if(srv_cancel) { engine->DiscardEnrollment(pl); ev("CANCELED"); return; }
+    }
+    if(!done) { engine->DiscardEnrollment(pl); ev("FAIL too-many-attempts"); return; }
+    BOOLEAN dup = 0;
+    UCHAR dsub = 0;
+    WINBIO_IDENTITY did = {0};
+    hr = engine->CheckForDuplicate(pl, &did, &dsub, &dup);
+    srv_log("CheckForDuplicate -> 0x%08x, duplicato %d (dito %u)", hr, dup, dsub);
+    if(hr == 0 && dup && !(did.Type == op->id.Type && !memcmp(&did.TemplateGuid, &op->id.TemplateGuid, 16) && dsub == op->finger)) {
+        engine->DiscardEnrollment(pl);
+        ev("FAIL duplicate");
+        return;
+    }
+    storage_delete(&op->id, op->finger); /* una nuova registrazione dello stesso dito sostituisce la vecchia */
+    hr = engine->CommitEnrollment(pl, &op->id, op->finger, NULL, 0);
+    if(hr) { ev("FAIL commit-0x%08x", hr); return; }
+    ev("ENROLLED");
+}
+
+static void srv_verify(struct srv_op *op) {
+    WINBIO_PIPELINE *pl = op->pl;
+    WINBIO_SENSOR_INTERFACE *sensor = pl->SensorInterface;
+    WINBIO_ENGINE_INTERFACE *engine = pl->EngineInterface;
+    UCHAR subs[16];
+    int n = storage_list(&op->id, subs, 16);
+    if(n == 0) { ev("FAIL no-enrolled-prints"); return; }
+    UCHAR finger = op->finger;
+    if(finger == 0 && n == 1) finger = subs[0];
+    int fails = 0;
+    for(;;) {
+        int c = srv_capture(pl, WINBIO_PURPOSE_VERIFY, "verifica");
+        if(c == 1) { ev("CANCELED"); return; }
+        if(c == 2) { if(++fails >= 4) { ev("FAIL device"); return; } ev("RETRY remove-and-retry"); continue; }
+        ULONG reject = 0;
+        uint32_t hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_VERIFY, 0x20, &reject);
+        if(hr) { ev("RETRY retry-scan"); continue; }
+        UCHAR *payload = NULL, *hash = NULL;
+        SIZE_T psize = 0, hsize = 0;
+        if(finger) {
+            BOOLEAN match = 0;
+            hr = engine->VerifyFeatureSet(pl, &op->id, finger, &match, &payload, &psize, &hash, &hsize, &reject);
+            srv_log("VerifyFeatureSet(dito %u) -> 0x%08x, corrispondenza %d", finger, hr, match);
+            if(hr == 0 && match) ev("MATCH %u", finger);
+            else if(hr == WINBIO_E_NO_MATCH) ev("NOMATCH");
+            else ev("FAIL verify-0x%08x", hr);
+        } else {
+            WINBIO_IDENTITY who = {0};
+            UCHAR sub = 0;
+            hr = engine->IdentifyFeatureSet(pl, &who, &sub, &payload, &psize, &hash, &hsize, &reject);
+            srv_log("IdentifyFeatureSet -> 0x%08x, tipo %u, dito %u", hr, who.Type, sub);
+            if(hr == 0 && who.Type == op->id.Type && !memcmp(&who.TemplateGuid, &op->id.TemplateGuid, 16)) ev("MATCH %u", sub);
+            else if(hr == 0 || hr == WINBIO_E_UNKNOWN_ID || hr == WINBIO_E_NO_MATCH) ev("NOMATCH");
+            else ev("FAIL identify-0x%08x", hr);
+        }
+        return;
+    }
+}
+
+static void *srv_worker(void *arg) {
+    struct srv_op *op = arg;
+    if(!strcmp(op->cmd, "ENROLL")) srv_enroll(op); else srv_verify(op);
+    free(op);
+    srv_busy = 0;
+    return NULL;
+}
+
+static int server_loop(WINBIO_PIPELINE *pl, int fd) {
+    srv_fd = fd;
+    setenv("SYNASPI_NO_NOTIFY", "1", 1);
+    FILE *in = fdopen(dup(fd), "r");
+    if(!in) return 1;
+    uint32_t hr = pl->SensorInterface->SetMode(pl, 1);
+    srv_log("pronto (SetMode -> 0x%08x)", hr);
+    ev("READY");
+    char *line = NULL;
+    size_t cap = 0;
+    while(getline(&line, &cap, in) > 0) {
+        line[strcspn(line, "\r\n")] = 0;
+        srv_log("<- %s", line);
+        char *cmd = strtok(line, " "), *a1 = strtok(NULL, " "), *a2 = strtok(NULL, " ");
+        if(!cmd) continue;
+        if(!strcmp(cmd, "PING")) { ev("PONG"); continue; }
+        if(!strcmp(cmd, "CANCEL")) {
+            if(srv_busy) { srv_cancel = 1; pl->SensorInterface->Cancel(pl); }
+            continue;
+        }
+        if(srv_busy) { ev("BUSY"); continue; }
+        WINBIO_IDENTITY id;
+        if(!parse_id(a1, &id)) { ev("FAIL bad-request"); continue; }
+        if(!strcmp(cmd, "LIST")) {
+            UCHAR subs[16];
+            int n = storage_list(&id, subs, 16);
+            char out[128] = "FINGERS";
+            for(int i = 0; i < n; i++) snprintf(out + strlen(out), sizeof(out) - strlen(out), " %u", subs[i]);
+            ev("%s", out);
+        } else if(!strcmp(cmd, "DELETE")) {
+            int f = a2 ? atoi(a2) : 0;
+            ev(storage_delete(&id, f ? f : WINBIO_SUBTYPE_ANY) ? "OK" : "NONE");
+        } else if(!strcmp(cmd, "ENROLL") || !strcmp(cmd, "VERIFY")) {
+            int f = a2 ? atoi(a2) : 0;
+            if(!strcmp(cmd, "ENROLL") && (f < 1 || f > 10)) { ev("FAIL bad-finger"); continue; }
+            struct srv_op *op = calloc(1, sizeof(*op));
+            op->pl = pl;
+            snprintf(op->cmd, sizeof(op->cmd), "%s", cmd);
+            op->id = id;
+            op->finger = f;
+            srv_busy = 1;
+            srv_cancel = 0;
+            pthread_t t;
+            pthread_create(&t, NULL, srv_worker, op);
+            pthread_detach(t);
+        } else ev("FAIL unknown-command");
+    }
+    srv_log("canale chiuso: termino");
+    return 0;
+}
+
 static int adapter_stage(void) {
     size_t size;
     uint8_t *data = read_file("driver/synaBscAdapter.dll", &size);
@@ -254,6 +459,8 @@ static int adapter_stage(void) {
         STEP(sensor->QueryStatus(pl, &status));
         log_info("[adattatore] stato del sensore dopo il motore: %u", status);
     }
+
+    if(getenv("SYNASPI_SERVER_FD")) return server_loop(pl, atoi(getenv("SYNASPI_SERVER_FD")));
 
     /* --- acquisizione, registrazione, verifica ---
      * SYNASPI_CAPTURE=N: N acquisizioni semplici
@@ -349,6 +556,8 @@ static struct winmodule drv_module = {.name = "synaWudfBioSPI.dll", .cmdline = "
 int main(int argc, char **argv) {
     const char *path = argc > 1 ? argv[1] : "driver/synaWudfBioSPI.dll";
     LOG_LEVEL = getenv("SYNASPI_VERBOSE") ? LOG_VERBOSE : LOG_DEBUG;
+    /* in modalità servizio solo avvisi ed errori (salvo SYNASPI_DEBUG_LOG) */
+    if(getenv("SYNASPI_SERVER_FD") && !getenv("SYNASPI_DEBUG_LOG") && !getenv("SYNASPI_VERBOSE")) LOG_LEVEL = LOG_WARN;
 
     size_t size;
     uint8_t *data = read_file(path, &size);
