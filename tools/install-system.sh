@@ -52,7 +52,8 @@ EOF
     systemctl daemon-reload
     systemctl stop fprintd.service 2>/dev/null || true
     systemctl mask fprintd.service      # il fprintd originale non deve prendere il nome D-Bus
-    systemctl enable --now synaspi-fprintd.service
+    systemctl enable synaspi-fprintd.service
+    systemctl restart synaspi-fprintd.service   # anche se già attivo: carica i file nuovi
     systemctl --no-pager --lines=5 status synaspi-fprintd.service || true
     ;;
 uninstall|purge)
