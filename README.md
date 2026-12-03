@@ -163,6 +163,15 @@ sudo rm -rf /var/lib/synaspi              # pairing data and fingerprints
 `tools/run-real.sh LOG [extra-allowed-commands]` (after `sudo tools/hw-setup.sh up $USER`), with
 data in `./winroot` and the DLLs in `./driver`. Code comments and log messages are in Italian.
 
+## Developed with AI
+
+This driver was developed with the help of AI: the analysis of the Windows driver, the UMDF 1
+emulation, the SPI/GPIO transport and the fprintd service were written largely by
+[Claude](https://www.anthropic.com/claude) (Claude Code), working together with the author on the
+real hardware. Every step that touched the sensor was done with the author's approval, and
+the result has been tested on the laptop listed above. Review the code before trusting it with
+your hardware, as you would with any experimental driver.
+
 ## Credits and license
 
 * The PE loader and the Win32 emulation layer come from
