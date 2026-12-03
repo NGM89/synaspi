@@ -101,6 +101,7 @@ static void notify(const char *fmt, ...) {
     log_info("[utente] %s", msg);
     fprintf(stderr, "\n>>> %s <<<\n\n", msg);
     for(char *c = msg; *c; c++) if(*c == '\'' || *c == '\\') *c = ' '; /* il testo va tra apici nella shell */
+    if(getenv("SYNASPI_NO_NOTIFY")) return;
     char cmd[512], idarg[32] = "";
     if(notif_id) snprintf(idarg, sizeof(idarg), "-r %u", notif_id);
     snprintf(cmd, sizeof(cmd), "notify-send -p -a Impronta -u critical %s 'Lettore di impronte' '%s' 2>/dev/null", idarg, msg);
@@ -110,6 +111,35 @@ static void notify(const char *fmt, ...) {
         if(fscanf(f, "%u", &id) == 1 && id) notif_id = id;
         pclose(f);
     }
+}
+
+void realhw_test_reset(void);
+static void *test_reset_thread(void *arg) {
+    usleep(atoi(getenv("SYNASPI_TEST_RESET")) * 1000); /* millisecondi */
+    realhw_test_reset();
+    return NULL;
+}
+
+/* dopo un errore del dispositivo (non un dito letto male) il sensore va reinizializzato:
+ * è quello che fa il servizio WinBio con IBIO_SENSOR_RESET */
+static void recover(WINBIO_PIPELINE *pl) {
+    WINBIO_SENSOR_INTERFACE *sensor = pl->SensorInterface;
+    uint32_t hr;
+    /* il driver inizializza il sensore (patch, canale TLS) solo all'ingresso in D0: dopo un
+     * riavvio spontaneo del sensore serve un ciclo di alimentazione D0 -> D3 -> D0 */
+    if(umdf_dev.pnp) {
+        hr = ((pnp_OnD0Entry) COM_VTBL(umdf_dev.pnp)[4])(umdf_dev.pnp, umdf_dev.view, 4 /* WdfPowerDeviceD3 */);
+        log_info("[ripristino] OnD0Exit -> 0x%08x", hr);
+        hr = ((pnp_OnD0Entry) COM_VTBL(umdf_dev.pnp)[3])(umdf_dev.pnp, umdf_dev.view, 4 /* da D3 */);
+        log_info("[ripristino] OnD0Entry -> 0x%08x", hr);
+    }
+    hr = sensor->Reset(pl);
+    log_info("[ripristino] sensor->Reset -> 0x%08x", hr);
+    ULONG st = 0;
+    hr = sensor->QueryStatus(pl, &st);
+    log_info("[ripristino] QueryStatus -> 0x%08x, stato %u", hr, st);
+    hr = sensor->SetMode(pl, 1);
+    log_info("[ripristino] SetMode -> 0x%08x", hr);
 }
 
 /* un'acquisizione completa: StartCapture, attesa del dito senza limite, FinishCapture.
@@ -122,6 +152,12 @@ static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *wha
     log_info("[cattura] %s: StartCapture -> 0x%08x", what, hr);
     if(hr) return hr;
     notify("👉 APPOGGIA il dito (%s)", what);
+    static int test_done;
+    if(getenv("SYNASPI_TEST_RESET") && !test_done++) {
+        pthread_t t;
+        pthread_create(&t, NULL, test_reset_thread, NULL);
+        pthread_detach(t);
+    }
     if(ov && ov->hEvent) WaitForSingleObject(ov->hEvent, 0xFFFFFFFF);
     hr = sensor->FinishCapture(pl, reject);
     log_info("[cattura] %s: FinishCapture -> 0x%08x, reject 0x%x", what, hr, *reject);
@@ -209,7 +245,7 @@ static int adapter_stage(void) {
             char what[64];
             snprintf(what, sizeof(what), "registrazione, appoggio %d", i);
             hr = capture_once(pl, WINBIO_PURPOSE_ENROLL, what, &reject);
-            if(hr) { fails++; notify("✋ Togli il dito: appoggio non letto, si riprova"); lift_pause(); continue; }
+            if(hr) { fails++; notify("✋ Togli il dito: il sensore si è riavviato, lo ripristino"); recover(pl); lift_pause(); continue; }
             fails = 0;
             hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_ENROLL, 0x20 /* WINBIO_DATA_FLAG_RAW */, &reject);
             log_info("[registrazione] PushDataToEngine -> 0x%08x, reject 0x%x", hr, reject);
@@ -232,12 +268,13 @@ static int adapter_stage(void) {
         if(n_verify > 0) { notify("✅ Impronta salvata. Ora %d verifiche con lo stesso dito", n_verify); sleep(3); }
     }
 
+    int vfails = 0;
     for(int i = 1; i <= n_verify; i++) {
         ULONG reject = 0;
         char what[64];
         snprintf(what, sizeof(what), "verifica %d/%d", i, n_verify);
         hr = capture_once(pl, WINBIO_PURPOSE_VERIFY, what, &reject);
-        if(hr) { notify("✋ Togli il dito: appoggio non letto, si riprova"); lift_pause(); i--; continue; }
+        if(hr) { notify("✋ Togli il dito: il sensore si è riavviato, lo ripristino"); recover(pl); lift_pause(); if(++vfails < 4) i--; continue; }
         hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_VERIFY, 0x20, &reject);
         log_info("[verifica] PushDataToEngine -> 0x%08x, reject 0x%x", hr, reject);
         if(hr) { notify("✋ Togli il dito: campione scartato (0x%x), si riprova", reject); lift_pause(); i--; continue; }

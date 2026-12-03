@@ -264,6 +264,16 @@ static void *irq_thread(void *arg) {
     return NULL;
 }
 
+/* solo per collaudo: simula un riavvio spontaneo del sensore (impulso sul pin di reset, come
+ * quello che il driver fa a ogni avvio) per verificare che il driver sappia riprendersi */
+void realhw_test_reset(void) {
+    if(!reset_req) return;
+    log_warn("[HW] %10.1f COLLAUDO: impulso di reset simulato", now_ms());
+    gpiod_line_request_set_value(reset_req, PIN_RESET, GPIOD_LINE_VALUE_INACTIVE);
+    usleep(5000);
+    gpiod_line_request_set_value(reset_req, PIN_RESET, GPIOD_LINE_VALUE_ACTIVE);
+}
+
 void realhw_start_irq(void) {
     if(!umdf_dev.irq_view || !umdf_dev.irq_cfg.OnInterruptIsr) return;
     if(!chip && !(chip = gpiod_chip_open(GPIO_CHIP))) return;
