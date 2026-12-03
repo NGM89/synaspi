@@ -89,8 +89,10 @@ static struct winmodule adapter_module = {.name = "synaBscAdapter.dll", .cmdline
 
 WINBIO_STORAGE_INTERFACE *probe_storage_interface(void);
 
-/* messaggio per l'utente: nel registro, su stderr e come notifica del desktop */
+/* messaggio per l'utente: nel registro, su stderr e in UNA notifica del desktop che resta a
+ * schermo e viene aggiornata (stesso id) invece di accumularne tante. */
 static void notify(const char *fmt, ...) {
+    static unsigned notif_id;
     char msg[256];
     va_list ap;
     va_start(ap, fmt);
@@ -98,12 +100,20 @@ static void notify(const char *fmt, ...) {
     va_end(ap);
     log_info("[utente] %s", msg);
     fprintf(stderr, "\n>>> %s <<<\n\n", msg);
-    char cmd[400];
-    snprintf(cmd, sizeof(cmd), "notify-send -a Impronta -t 5000 'Lettore di impronte' '%s' >/dev/null 2>&1 &", msg);
-    if(system(cmd)) {}
+    for(char *c = msg; *c; c++) if(*c == '\'' || *c == '\\') *c = ' '; /* il testo va tra apici nella shell */
+    char cmd[512], idarg[32] = "";
+    if(notif_id) snprintf(idarg, sizeof(idarg), "-r %u", notif_id);
+    snprintf(cmd, sizeof(cmd), "notify-send -p -a Impronta -u critical %s 'Lettore di impronte' '%s' 2>/dev/null", idarg, msg);
+    FILE *f = popen(cmd, "r");
+    if(f) {
+        unsigned id = 0;
+        if(fscanf(f, "%u", &id) == 1 && id) notif_id = id;
+        pclose(f);
+    }
 }
 
-/* un'acquisizione completa: StartCapture, attesa del dito senza limite, FinishCapture */
+/* un'acquisizione completa: StartCapture, attesa del dito senza limite, FinishCapture.
+ * Il chiamante comunica l'esito e poi chiama lift_pause(). */
 static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *what, ULONG *reject) {
     WINBIO_SENSOR_INTERFACE *sensor = pl->SensorInterface;
     OVERLAPPED *ov = NULL;
@@ -111,14 +121,14 @@ static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *wha
     uint32_t hr = sensor->StartCapture(pl, purpose, &ov);
     log_info("[cattura] %s: StartCapture -> 0x%08x", what, hr);
     if(hr) return hr;
-    notify("Appoggia il dito (%s)", what);
+    notify("👉 APPOGGIA il dito (%s)", what);
     if(ov && ov->hEvent) WaitForSingleObject(ov->hEvent, 0xFFFFFFFF);
     hr = sensor->FinishCapture(pl, reject);
     log_info("[cattura] %s: FinishCapture -> 0x%08x, reject 0x%x", what, hr, *reject);
-    notify("Togli il dito");
-    sleep(2); /* il driver non aspetta il sollevamento: pausa per lasciare il tempo */
     return hr;
 }
+/* il driver non aspetta il sollevamento del dito: pausa per lasciare il tempo */
+static void lift_pause(void) { sleep(2); }
 
 static int adapter_stage(void) {
     size_t size;
@@ -182,7 +192,9 @@ static int adapter_stage(void) {
         ULONG reject = 0;
         char what[64];
         snprintf(what, sizeof(what), "acquisizione %d/%d", i, n_capt);
-        capture_once(pl, WINBIO_PURPOSE_VERIFY, what, &reject);
+        hr = capture_once(pl, WINBIO_PURPOSE_VERIFY, what, &reject);
+        notify("✋ Togli il dito (esito 0x%08x)", hr);
+        lift_pause();
     }
 
     WINBIO_IDENTITY ident = {.Type = WINBIO_ID_TYPE_GUID};
@@ -192,23 +204,24 @@ static int adapter_stage(void) {
         STEP(engine->CreateEnrollment(pl));
         int done = 0, fails = 0;
         for(int i = 1; i <= 40 && !done; i++) {
-            if(fails >= 4) { notify("Il sensore non risponde più: interrompo (non serve appoggiare)"); break; }
+            if(fails >= 4) { notify("⛔ Il sensore non risponde più: interrompo, non serve appoggiare"); break; }
             ULONG reject = 0;
             char what[64];
             snprintf(what, sizeof(what), "registrazione, appoggio %d", i);
             hr = capture_once(pl, WINBIO_PURPOSE_ENROLL, what, &reject);
-            if(hr) { fails++; notify("Appoggio scartato (0x%x): riprova", reject); continue; }
+            if(hr) { fails++; notify("✋ Togli il dito: appoggio non letto, si riprova"); lift_pause(); continue; }
             fails = 0;
             hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_ENROLL, 0x20 /* WINBIO_DATA_FLAG_RAW */, &reject);
             log_info("[registrazione] PushDataToEngine -> 0x%08x, reject 0x%x", hr, reject);
-            if(hr) { notify("Campione non accettato (0x%x): riprova", reject); continue; }
+            if(hr) { notify("✋ Togli il dito: campione scartato (0x%x), si riprova", reject); lift_pause(); continue; }
             hr = engine->UpdateEnrollment(pl, &reject);
             log_info("[registrazione] UpdateEnrollment -> 0x%08x, reject 0x%x", hr, reject);
-            if(hr == 0x00090001 /* WINBIO_I_MORE_DATA */) notify("Bene (%d): solleva e riappoggia, spostando un po' il dito", i);
-            else if(hr == 0) { done = 1; notify("Registrazione completata dopo %d appoggi", i); }
-            else notify("Appoggio %d non usato (0x%08x, 0x%x): riprova", i, hr, reject);
+            if(hr == 0x00090001 /* WINBIO_I_MORE_DATA */) notify("✋ Togli il dito. Appoggio %d ok: al prossimo spostalo un po", i);
+            else if(hr == 0) { done = 1; notify("✅ Registrazione completata (%d appoggi). Togli il dito", i); }
+            else notify("✋ Togli il dito: appoggio %d non usato (0x%08x, 0x%x)", i, hr, reject);
+            lift_pause();
         }
-        if(!done) { log_error("[registrazione] non completata"); engine->DiscardEnrollment(pl); return 1; }
+        if(!done) { log_error("[registrazione] non completata"); notify("⛔ Registrazione non completata: puoi smettere"); engine->DiscardEnrollment(pl); return 1; }
         BOOLEAN dup = 0;
         UCHAR sub = finger;
         WINBIO_IDENTITY dupid = {0};
@@ -216,6 +229,7 @@ static int adapter_stage(void) {
         log_info("[registrazione] CheckForDuplicate -> 0x%08x, duplicato %d", hr, dup);
         STEP(engine->CommitEnrollment(pl, &ident, finger, NULL, 0));
         log_info("[registrazione] modello salvato (dito %u)", finger);
+        if(n_verify > 0) { notify("✅ Impronta salvata. Ora %d verifiche con lo stesso dito", n_verify); sleep(3); }
     }
 
     for(int i = 1; i <= n_verify; i++) {
@@ -223,16 +237,17 @@ static int adapter_stage(void) {
         char what[64];
         snprintf(what, sizeof(what), "verifica %d/%d", i, n_verify);
         hr = capture_once(pl, WINBIO_PURPOSE_VERIFY, what, &reject);
-        if(hr) { notify("Appoggio scartato (0x%x): riprova", reject); i--; continue; }
+        if(hr) { notify("✋ Togli il dito: appoggio non letto, si riprova"); lift_pause(); i--; continue; }
         hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_VERIFY, 0x20, &reject);
         log_info("[verifica] PushDataToEngine -> 0x%08x, reject 0x%x", hr, reject);
-        if(hr) { notify("Campione non accettato (0x%x): riprova", reject); i--; continue; }
+        if(hr) { notify("✋ Togli il dito: campione scartato (0x%x), si riprova", reject); lift_pause(); i--; continue; }
         BOOLEAN match = 0;
         UCHAR *payload = NULL, *hash = NULL;
         SIZE_T psize = 0, hsize = 0;
         hr = engine->VerifyFeatureSet(pl, &ident, finger, &match, &payload, &psize, &hash, &hsize, &reject);
         log_info("[verifica] VerifyFeatureSet -> 0x%08x, corrispondenza %d, reject 0x%x", hr, match, reject);
-        notify("Verifica %d: %s", i, hr == 0 && match ? "RICONOSCIUTO" : hr == WINBIO_E_NO_MATCH ? "non riconosciuto" : "errore");
+        notify("✋ Togli il dito. Verifica %d: %s", i, hr == 0 && match ? "✅ RICONOSCIUTO" : hr == WINBIO_E_NO_MATCH ? "❌ non riconosciuto" : "errore");
+        lift_pause();
     }
     return 0;
     return 0;
