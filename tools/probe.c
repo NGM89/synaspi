@@ -65,6 +65,10 @@ static void *ioctl_thread(void *arg) {
     struct pending_ioctl *p = arg;
     size_t info = 0;
     uint32_t hr = umdf_send_ioctl(p->code, p->in, p->in_size, p->out, p->out_size, &info, -1);
+    if((p->code & 0xfff000) == 0x442000 && p->out && info) {
+        hexdump("[adattatore] ioctl out", p->out, info < 64 ? info : 64);
+        if(info >= 0x830) hexdump("[adattatore] ioctl out +0x820", (uint8_t *) p->out + 0x820, 16);
+    }
     winio_complete_overlapped(p->ovlp, hr == 0 ? STATUS_SUCCESS : 0xC0000001, info);
     free(p->in);
     free(p);
@@ -153,7 +157,7 @@ static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *wha
     if(hr) return hr;
     notify("👉 APPOGGIA il dito (%s)", what);
     static int test_done;
-    if(getenv("SYNASPI_TEST_RESET") && !test_done++) {
+    if(getenv("SYNASPI_TEST_RESET") && *getenv("SYNASPI_TEST_RESET") && !test_done++) {
         pthread_t t;
         pthread_create(&t, NULL, test_reset_thread, NULL);
         pthread_detach(t);
