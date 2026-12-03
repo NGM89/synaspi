@@ -273,7 +273,7 @@ static int adapter_stage(void) {
             if(hr) { notify("✋ Togli il dito: campione scartato (0x%x), si riprova", reject); lift_pause(); continue; }
             hr = engine->UpdateEnrollment(pl, &reject);
             log_info("[registrazione] UpdateEnrollment -> 0x%08x, reject 0x%x", hr, reject);
-            if(hr == 0x00090001 /* WINBIO_I_MORE_DATA */) notify("✋ Togli il dito. Appoggio %d ok: al prossimo spostalo un po", i);
+            if(hr == 0x00090001 /* WINBIO_I_MORE_DATA */) notify("✋ Togli il dito. Appoggio %d ok: riappoggia con un piccolo spostamento", i);
             else if(hr == 0) { done = 1; notify("✅ Registrazione completata (%d appoggi). Togli il dito", i); }
             else notify("✋ Togli il dito: appoggio %d non usato (0x%08x, 0x%x)", i, hr, reject);
             lift_pause();
