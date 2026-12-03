@@ -190,13 +190,15 @@ static int adapter_stage(void) {
 
     if(do_enroll) {
         STEP(engine->CreateEnrollment(pl));
-        int done = 0;
+        int done = 0, fails = 0;
         for(int i = 1; i <= 40 && !done; i++) {
+            if(fails >= 4) { notify("Il sensore non risponde più: interrompo (non serve appoggiare)"); break; }
             ULONG reject = 0;
             char what[64];
             snprintf(what, sizeof(what), "registrazione, appoggio %d", i);
             hr = capture_once(pl, WINBIO_PURPOSE_ENROLL, what, &reject);
-            if(hr) { notify("Appoggio scartato (0x%x): riprova", reject); continue; }
+            if(hr) { fails++; notify("Appoggio scartato (0x%x): riprova", reject); continue; }
+            fails = 0;
             hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_ENROLL, 0x20 /* WINBIO_DATA_FLAG_RAW */, &reject);
             log_info("[registrazione] PushDataToEngine -> 0x%08x, reject 0x%x", hr, reject);
             if(hr) { notify("Campione non accettato (0x%x): riprova", reject); continue; }

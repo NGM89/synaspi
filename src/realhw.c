@@ -184,6 +184,9 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
                 uint8_t inner = crypt_last_plain_len ? crypt_last_plain[0] : 0;
                 log_info("[HW] record TLS dati: comando interno 0x%02x", inner);
                 bool ok = crypt_last_plain_len && (cmd_allowed(inner) || inner == 0x07);
+                /* 0x05 02 00 = riavvio software del sensore (come il reset GPIO): il driver lo usa
+                 * per riprendersi quando il sensore smette di rispondere */
+                if(inner == 0x05) ok = crypt_last_plain_len >= 3 && crypt_last_plain[1] == 0x02 && crypt_last_plain[2] == 0x00;
                 if(inner == 0x08) { /* poke: solo registri volatili 0x8xxxxxxx */
                     uint32_t addr = crypt_last_plain[1] | crypt_last_plain[2] << 8 | crypt_last_plain[3] << 16 | (uint32_t) crypt_last_plain[4] << 24;
                     ok = crypt_last_plain_len >= 5 && (addr & 0xF0000000u) == 0x80000000u;
@@ -194,6 +197,8 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
                     log_warn("[HW] comando TLS interno 0x%02x NON inviato", inner);
                     return 0x80070005;
                 }
+            } else if(len == 4 && b[0] == 0x02 && b[1] == 0x05 && b[2] == 0x02 && b[3] == 0x00) {
+                log_info("[HW] riavvio software del sensore (05 02 00)");
             } else if(len < 2 || b[0] != 0x02 || !cmd_allowed(b[1])) {
                 xfer_log("BLOCCATO", b, len);
                 log_warn("[HW] comando 0x%02x NON inviato (non nella lista ammessa)", len >= 2 ? b[1] : 0);
