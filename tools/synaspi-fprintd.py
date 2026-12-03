@@ -154,7 +154,8 @@ class Device(dbus.service.Object):
         self.bus = bus
         self.owner = None        # nome univoco D-Bus di chi ha "preso" il lettore
         self.user = None         # utente per cui lavora
-        self.action = None       # None | "enroll" | "verify"
+        self.action = None       # None | "enroll" | "verify" (resta impostata fino a Stop, come in fprintd)
+        self.finished = False    # l'azione ha già dato il risultato finale
         self.backend_busy = False
         self.pending = None      # comando da inviare quando il backend si libera
         self.watch = None
@@ -245,22 +246,22 @@ class Device(dbus.service.Object):
             elif word == "RETRY":
                 self.EnrollStatus("enroll-remove-and-retry" if rest == "remove-and-retry" else "enroll-retry-scan", False)
             elif word == "ENROLLED":
-                self.action = None
+                self.finished = True
                 self.EnrollStatus("enroll-completed", True)
             elif word == "FAIL":
-                self.action = None
+                self.finished = True
                 self.EnrollStatus("enroll-duplicate" if rest == "duplicate" else "enroll-failed", True)
         elif self.action == "verify":
             if word == "RETRY":
                 self.VerifyStatus("verify-remove-and-retry" if rest == "remove-and-retry" else "verify-retry-scan", False)
             elif word == "MATCH":
-                self.action = None
+                self.finished = True
                 self.VerifyStatus("verify-match", True)
             elif word == "NOMATCH":
-                self.action = None
+                self.finished = True
                 self.VerifyStatus("verify-no-match", True)
             elif word == "FAIL":
-                self.action = None
+                self.finished = True
                 self.VerifyStatus("verify-unknown-error", True)
         if terminal and self.pending:
             p, self.pending = self.pending, None
@@ -277,6 +278,7 @@ class Device(dbus.service.Object):
         GLib.timeout_add_seconds(3, lambda: (self.backend.start(), False)[1])
 
     def _stop_action(self):
+        self.finished = False
         if self.action or self.backend_busy:
             self.pending = None
             if self.backend_busy:
@@ -365,9 +367,9 @@ class Device(dbus.service.Object):
             sub, selected = FINGERS[finger_name], finger_name
         else:
             raise Fail("InvalidFingername", finger_name)
-        self.action = "verify"
+        self.action, self.finished = "verify", False
         self._send_op(f"VERIFY {identity(self.user)} {sub}")
-        self.VerifyFingerSelected(selected)
+        GLib.idle_add(lambda: (self.VerifyFingerSelected(selected), False)[1])
 
     @dbus.service.method(DEVICE_IFACE, in_signature="", out_signature="", sender_keyword="sender")
     def VerifyStop(self, sender=None):
@@ -384,7 +386,7 @@ class Device(dbus.service.Object):
         if self.action:
             raise Fail("AlreadyInUse", "operazione già in corso")
         self._polkit(sender, "net.reactivated.fprint.device.enroll")
-        self.action = "enroll"
+        self.action, self.finished = "enroll", False
         self._send_op(f"ENROLL {identity(self.user)} {FINGERS[finger_name]}")
 
     @dbus.service.method(DEVICE_IFACE, in_signature="", out_signature="", sender_keyword="sender")
@@ -413,7 +415,7 @@ class Device(dbus.service.Object):
             "num-enroll-stages": dbus.Int32(NUM_STAGES),
             "scan-type": dbus.String("press"),
             "finger-present": dbus.Boolean(False),
-            "finger-needed": dbus.Boolean(self.action is not None),
+            "finger-needed": dbus.Boolean(self.action is not None and not self.finished),
         }
 
     @dbus.service.method(PROPS_IFACE, in_signature="ss", out_signature="v")
