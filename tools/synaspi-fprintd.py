@@ -442,7 +442,7 @@ def main():
 
     def own_name():
         if dev.backend.ready:
-            dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)
+            dev.bus_name = dbus.service.BusName(BUS_NAME, bus, do_not_queue=True)  # il riferimento va tenuto
             log(f"pronto: nome {BUS_NAME} acquisito sul bus {'di sessione' if use_session else 'di sistema'}")
             return False
         return True

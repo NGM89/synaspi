@@ -262,11 +262,13 @@ static bool parse_id(const char *hex, WINBIO_IDENTITY *id) {
 
 struct srv_op { WINBIO_PIPELINE *pl; char cmd[16]; WINBIO_IDENTITY id; UCHAR finger; };
 
-/* acquisizione per il servizio: 0 = dito letto, 1 = annullata, 2 = errore del sensore (già ripristinato) */
+/* acquisizione per il servizio: 0 = dito letto, 1 = annullata, 2 = errore del sensore (già ripristinato),
+ * 3 = immagine non valida (dito appoggiato male: si riprova senza ripristinare il sensore) */
 static int srv_capture(WINBIO_PIPELINE *pl, UCHAR purpose, const char *what) {
     ULONG reject = 0;
     uint32_t hr = capture_once(pl, purpose, what, &reject);
     if(srv_cancel) return 1;
+    if(hr == 0x80098008 /* WINBIO_E_BAD_CAPTURE */) { srv_log("immagine non valida (reject 0x%x)", reject); lift_pause(); return 3; }
     if(hr) { srv_log("acquisizione fallita (0x%08x): ripristino il sensore", hr); recover(pl); return srv_cancel ? 1 : 2; }
     return 0;
 }
@@ -283,6 +285,7 @@ static void srv_enroll(struct srv_op *op) {
         snprintf(what, sizeof(what), "registrazione, appoggio %d", i);
         int c = srv_capture(pl, WINBIO_PURPOSE_ENROLL, what);
         if(c == 1) { engine->DiscardEnrollment(pl); ev("CANCELED"); return; }
+        if(c == 3) { ev("RETRY retry-scan"); continue; }
         if(c == 2) { if(++fails >= 4) { engine->DiscardEnrollment(pl); ev("FAIL device"); return; } ev("RETRY remove-and-retry"); continue; }
         fails = 0;
         ULONG reject = 0;
@@ -326,6 +329,7 @@ static void srv_verify(struct srv_op *op) {
     for(;;) {
         int c = srv_capture(pl, WINBIO_PURPOSE_VERIFY, "verifica");
         if(c == 1) { ev("CANCELED"); return; }
+        if(c == 3) { ev("RETRY retry-scan"); continue; }
         if(c == 2) { if(++fails >= 4) { ev("FAIL device"); return; } ev("RETRY remove-and-retry"); continue; }
         ULONG reject = 0;
         uint32_t hr = sensor->PushDataToEngine(pl, WINBIO_PURPOSE_VERIFY, 0x20, &reject);
@@ -338,6 +342,7 @@ static void srv_verify(struct srv_op *op) {
             srv_log("VerifyFeatureSet(dito %u) -> 0x%08x, corrispondenza %d", finger, hr, match);
             if(hr == 0 && match) ev("MATCH %u", finger);
             else if(hr == WINBIO_E_NO_MATCH) ev("NOMATCH");
+            else if(hr == 0x80098008 /* WINBIO_E_BAD_CAPTURE */ && ++fails < 4) { ev("RETRY retry-scan"); lift_pause(); continue; }
             else ev("FAIL verify-0x%08x", hr);
         } else {
             WINBIO_IDENTITY who = {0};

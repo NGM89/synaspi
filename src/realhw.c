@@ -187,6 +187,15 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
                 /* 0x05 02 00 = riavvio software del sensore (come il reset GPIO): il driver lo usa
                  * per riprendersi quando il sensore smette di rispondere */
                 if(inner == 0x05) ok = crypt_last_plain_len >= 3 && crypt_last_plain[1] == 0x02 && crypt_last_plain[2] == 0x00;
+                /* 0x04 e 0x52: comandi di un solo byte che il driver manda quando annulla
+                 * un'acquisizione (vfmCapture -> scsSensorDevice). Ammessi solo senza dati.
+                 * Testo in chiaro del record = comando + MAC (32) + riempimento CBC (ultimo byte = lunghezza). */
+                if(inner == 0x04 || inner == 0x52) {
+                    DWORD n = crypt_last_plain_len;
+                    int content = (n >= 33 && n <= 64) ? (int) n - crypt_last_plain[n - 1] - 1 - 32 : -1;
+                    ok = content == 1;
+                    log_info("[HW]   comando di annullamento 0x%02x, %d byte di contenuto %s", inner, content, ok ? "(ammesso)" : "(NON ammesso)");
+                }
                 if(inner == 0x08) { /* poke: solo registri volatili 0x8xxxxxxx */
                     uint32_t addr = crypt_last_plain[1] | crypt_last_plain[2] << 8 | crypt_last_plain[3] << 16 | (uint32_t) crypt_last_plain[4] << 24;
                     ok = crypt_last_plain_len >= 5 && (addr & 0xF0000000u) == 0x80000000u;
