@@ -1,0 +1,67 @@
+#!/bin/bash
+# synaspi-pair: one-time pairing between this computer and the Synaptics sensor.
+#
+# The Windows driver talks to the sensor over an encrypted channel. The first time, it
+# "takes ownership" of the sensor: it generates keys and stores them both in the sensor and
+# in /var/lib/synaspi. synaspi normally blocks those commands (0x4f, 0x50); this script
+# allows them for a single run. After pairing, the sensor also calibrates itself.
+#
+# Usage (root): synaspi-pair [--force]
+set -euo pipefail
+LIB=/usr/lib/synaspi
+DATA=/var/lib/synaspi
+PROPS="$DATA/registry/Device Data.props"
+[ "$(id -u)" = 0 ] || { echo "synaspi-pair: must be run as root" >&2; exit 1; }
+[ -r /etc/synaspi.conf ] && { set -a; . /etc/synaspi.conf; set +a; }
+
+if [ -f "$PROPS" ] && grep -q '^PairingData	' "$PROPS" && [ "${1:-}" != --force ]; then
+    echo "Already paired (PairingData present in $PROPS)."
+    echo "Use --force to pair again: enrolled fingerprints will most likely stop working."
+    exit 0
+fi
+
+cat <<'EOF'
+This writes new pairing keys into the fingerprint sensor.
+
+ * If Windows is installed on this computer and uses the fingerprint reader, Windows Hello
+   will lose its pairing and its fingerprints; Windows re-pairs on its next start and you
+   will have to enroll your fingers again there.
+ * The sensor firmware and its flash memory are NOT written: synaspi always blocks the
+   firmware update and flash erase/write commands.
+ * Tested only on an HP Pavilion Laptop (board 84BC). On other models, read README.md first.
+EOF
+read -r -p "Continue? [y/N] " ans
+[ "$ans" = y ] || [ "$ans" = Y ] || { echo "Cancelled."; exit 1; }
+
+systemctl stop synaspi-fprintd.service 2>/dev/null || true
+install -d -m 700 -o synaspi -g synaspi "$DATA"
+trap '"$LIB/hw-setup.sh" down >/dev/null 2>&1 || true' EXIT
+"$LIB/hw-setup.sh" up synaspi >/dev/null
+# clear the driver's failure counters (it gives up after too many failed attempts)
+[ -f "$PROPS" ] && sed -i -E "/^(deviceInitializeFailures|SetOwnershipFailureCount|UpdateFirmwareFailureCount)\t/d" "$PROPS"
+
+log=$(mktemp /tmp/synaspi-pair.XXXXXX.log)
+chown synaspi: "$log"
+echo "Pairing and calibrating, this takes up to a minute... (log: $log)"
+set +e
+setpriv --reuid=synaspi --regid=synaspi --clear-groups --reset-env \
+    env SYNASPI_WINROOT="$DATA" SYNASPI_DRIVER_DIR="$LIB/driver" \
+        SYNASPI_ACPI_DEV="${SYNASPI_ACPI_DEV:-}" SYNASPI_GPIOCHIP="${SYNASPI_GPIOCHIP:-}" \
+        SYNASPI_RESET_LINE="${SYNASPI_RESET_LINE:-}" SYNASPI_IRQ_LINE="${SYNASPI_IRQ_LINE:-}" \
+        SYNASPI_SPIDEV="${SYNASPI_SPIDEV:-}" \
+        SYNASPI_BACKEND=real SYNASPI_TLS_OK=1 SYNASPI_ALLOW=4f,50 SYNASPI_MAX_RESETS=6 \
+        SYNASPI_CAPTURE=0 SYNASPI_NO_NOTIFY=1 \
+    timeout 180 "$LIB/synaspi-backend" >"$log" 2>&1
+rc=$?
+set -e
+
+if [ -f "$PROPS" ] && grep -q '^PairingData	' "$PROPS"; then
+    echo "Paired."
+    grep -q '^CalibrationData	' "$PROPS" || echo "(no calibration data yet: the sensor calibrates on first use)"
+    echo "Now run:  systemctl enable --now synaspi-fprintd.service"
+    echo "then enroll a finger in System Settings or with fprintd-enroll."
+    rm -f "$log"
+else
+    echo "Pairing failed (exit code $rc). See $log" >&2
+    exit 1
+fi

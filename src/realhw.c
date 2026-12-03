@@ -11,16 +11,29 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <linux/spi/spidev.h>
+#include <dirent.h>
 #include <gpiod.h>
 #include <tudor/log.h>
 #include "winapi/api.h"
 #include "umdf/umdf.h"
 
+/* Valori predefiniti: HP Pavilion 84BC (BIOS F.32), gli unici provati. Su altri modelli si
+ * impostano con le variabili d'ambiente (vedi dist/synaspi.conf e README):
+ *   SYNASPI_SPIDEV, SYNASPI_GPIOCHIP, SYNASPI_RESET_LINE, SYNASPI_IRQ_LINE, SYNASPI_SPI_HZ */
 #define SPI_DEV_DEFAULT "/dev/spidev1.0"
-#define GPIO_CHIP "/dev/gpiochip0"
-#define PIN_RESET 108   /* GFPS: _SB.GNUM(0x0403000C) */
-#define PIN_IRQ 105     /* GFPI: _SB.GNUM(0x04030009), livello attivo basso */
+#define GPIO_CHIP env_str("SYNASPI_GPIOCHIP", "/dev/gpiochip0")
+#define PIN_RESET env_uint("SYNASPI_RESET_LINE", 108) /* GFPS: _SB.GNUM(0x0403000C) */
+#define PIN_IRQ env_uint("SYNASPI_IRQ_LINE", 105)     /* GFPI: _SB.GNUM(0x04030009), livello attivo basso */
 #define SPI_HZ 10000000 /* dal _CRS: 10 MHz, modo 0, 8 bit */
+
+static const char *env_str(const char *name, const char *def) {
+    const char *v = getenv(name);
+    return v && *v ? v : def;
+}
+static unsigned env_uint(const char *name, unsigned def) {
+    const char *v = getenv(name);
+    return v && *v ? (unsigned) strtoul(v, NULL, 0) : def;
+}
 
 #define IOCTL_GPIO_WRITE_PINS 0x480004
 #define IOCTL_SPB_FULL_DUPLEX 0x41814
@@ -72,7 +85,19 @@ static int current_value(unsigned pin) {
 
 static uint32_t real_open(const char *path) {
     if(strstr(path, "0000000000000001")) {
-        const char *dev = getenv("SYNASPI_SPIDEV") ? getenv("SYNASPI_SPIDEV") : SPI_DEV_DEFAULT;
+        /* nodo spidev: SYNASPI_SPIDEV, altrimenti quello collegato al dispositivo ACPI
+         * (SYNASPI_ACPI_DEV, predefinito spi-SYNA8007:00) da tools/hw-setup.sh */
+        static char found[300];
+        const char *dev = getenv("SYNASPI_SPIDEV");
+        if(!dev || !*dev) {
+            char dir[256];
+            snprintf(dir, sizeof(dir), "/sys/bus/spi/devices/%s/spidev", env_str("SYNASPI_ACPI_DEV", "spi-SYNA8007:00"));
+            DIR *d = opendir(dir);
+            struct dirent *e;
+            while(d && (e = readdir(d))) if(!strncmp(e->d_name, "spidev", 6)) snprintf(found, sizeof(found), "/dev/%s", e->d_name);
+            if(d) closedir(d);
+            dev = *found ? found : SPI_DEV_DEFAULT;
+        }
         spi_fd = open(dev, O_RDWR);
         if(spi_fd < 0) { log_error("[HW] apertura %s: %s", dev, strerror(errno)); return 0x80070005; }
         uint8_t mode = SPI_MODE_0, bits = 8;

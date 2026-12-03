@@ -1,0 +1,45 @@
+[Unit]
+Description=Synaptics SYNA8007 fingerprint reader (synaspi, fprintd-compatible)
+Documentation=https://github.com/NGM89/synaspi
+After=dbus.service
+Conflicts=fprintd.service
+
+[Service]
+Type=dbus
+BusName=net.reactivated.Fprint
+Environment=SYNASPI_WINROOT=/var/lib/synaspi
+Environment=SYNASPI_DRIVER_DIR=/usr/lib/synaspi/driver
+Environment=SYNASPI_PROBE=/usr/lib/synaspi/synaspi-backend
+Environment=SYNASPI_USER=synaspi
+EnvironmentFile=-/etc/synaspi.conf
+# "+": the hardware setup (bind spidev, give the synaspi user access to the nodes) needs full root
+ExecStartPre=+/usr/lib/synaspi/hw-setup.sh up synaspi
+ExecStart=/usr/bin/python3 /usr/lib/synaspi/synaspi-fprintd.py
+ExecStopPost=+/usr/lib/synaspi/hw-setup.sh down
+TimeoutStartSec=90
+Restart=on-failure
+RestartSec=5
+
+# The D-Bus front-end runs as root (polkit checks on behalf of other users); the backend that
+# executes the Windows driver code is started as the unprivileged "synaspi" user.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/synaspi
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

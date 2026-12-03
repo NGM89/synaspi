@@ -3,3 +3,9 @@ driver/
 ref/
 winroot/
 captures/
+__pycache__/
+*.pyc
+*.pkg.tar.*
+dist/aur/src/
+dist/aur/pkg/
+dist/aur/*.cab

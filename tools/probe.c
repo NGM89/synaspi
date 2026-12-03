@@ -432,9 +432,19 @@ static int server_loop(WINBIO_PIPELINE *pl, int fd) {
     return 0;
 }
 
+/* cartella con le DLL del driver Windows (SYNASPI_DRIVER_DIR, predefinita "driver") */
+static const char *driver_path(const char *file) {
+    static char buf[2][1024];
+    static int k;
+    const char *dir = getenv("SYNASPI_DRIVER_DIR");
+    char *out = buf[k++ & 1];
+    snprintf(out, sizeof(buf[0]), "%s/%s", dir && *dir ? dir : "driver", file);
+    return out;
+}
+
 static int adapter_stage(void) {
     size_t size;
-    uint8_t *data = read_file("driver/synaBscAdapter.dll", &size);
+    uint8_t *data = read_file(driver_path("synaBscAdapter.dll"), &size);
     struct dll_image img;
     if(!load_dll(&img, adapter_module.name, data, size)) return 1;
     winmodule_register(&adapter_module);
@@ -575,7 +585,7 @@ static struct winmodule ntdll_module = {.name = "ntdll.dll", .cmdline = "ntdll.d
 static struct winmodule drv_module = {.name = "synaWudfBioSPI.dll", .cmdline = "synaWudfBioSPI.dll", .environ = (const char *[]) {NULL}};
 
 int main(int argc, char **argv) {
-    const char *path = argc > 1 ? argv[1] : "driver/synaWudfBioSPI.dll";
+    const char *path = argc > 1 ? argv[1] : driver_path("synaWudfBioSPI.dll");
     LOG_LEVEL = getenv("SYNASPI_VERBOSE") ? LOG_VERBOSE : LOG_DEBUG;
     /* in modalità servizio solo avvisi ed errori (salvo SYNASPI_DEBUG_LOG) */
     if(getenv("SYNASPI_SERVER_FD") && !getenv("SYNASPI_DEBUG_LOG") && !getenv("SYNASPI_VERBOSE")) LOG_LEVEL = LOG_WARN;

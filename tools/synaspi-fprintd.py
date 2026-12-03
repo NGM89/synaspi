@@ -9,6 +9,15 @@ funzionano senza modifiche.
 
 Autorizzazioni come fprintd: root può tutto; gli altri utenti solo per se stessi, con le
 regole polkit di fprintd (net.reactivated.fprint.device.verify / .enroll).
+
+Separazione dei privilegi: questo programma gira come root (serve per le verifiche polkit
+per conto di altri utenti), ma il processo che esegue il codice Windows del driver gira come
+l'utente indicato da SYNASPI_USER (nel pacchetto: "synaspi"), che può accedere solo al
+sensore e ai propri dati.
+
+Variabili d'ambiente: SYNASPI_PROBE (eseguibile del backend), SYNASPI_DRIVER_DIR (DLL del
+driver), SYNASPI_WINROOT (dati), SYNASPI_USER, SYNASPI_BACKEND_LOG, più quelle hardware
+lette dal backend (SYNASPI_SPIDEV, SYNASPI_GPIOCHIP, SYNASPI_RESET_LINE, SYNASPI_IRQ_LINE).
 """
 import hashlib
 import os
@@ -33,6 +42,7 @@ ERR = "net.reactivated.Fprint.Error."
 
 SESSION_TEST = "--session" in sys.argv  # prove sul bus di sessione, senza root né polkit
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROBE = os.environ.get("SYNASPI_PROBE") or os.path.join(HERE, "build", "probe")
 NUM_STAGES = 20  # la registrazione Synaptics chiede di solito 12-20 appoggi
 
 # nomi fprintd -> sottofattori WinBio (1-5 mano destra pollice..mignolo, 6-10 sinistra)
@@ -89,15 +99,24 @@ class Backend:
                 lines = f.readlines()
             keep = [l for l in lines if not l.startswith(("deviceInitializeFailures\t", "SetOwnershipFailureCount\t", "UpdateFirmwareFailureCount\t"))]
             if keep != lines:
+                st = os.stat(props)
                 with open(props + ".tmp", "w") as f:
                     f.writelines(keep)
+                os.chown(props + ".tmp", st.st_uid, st.st_gid)  # il file resta del backend
+                os.chmod(props + ".tmp", st.st_mode & 0o7777)
                 os.replace(props + ".tmp", props)
         except FileNotFoundError:
             pass
+        drop = {}
+        user = os.environ.get("SYNASPI_USER")
+        if user and os.geteuid() == 0:
+            pw = pwd.getpwnam(user)
+            drop = {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
+            env["HOME"] = pw.pw_dir
         out = open(os.environ.get("SYNASPI_BACKEND_LOG", "/dev/null"), "ab")
-        self.proc = subprocess.Popen([os.path.join(HERE, "build", "probe")], cwd=HERE, env=env,
-                                     pass_fds=(child.fileno(),), stdout=out, stderr=subprocess.STDOUT
-                                     if os.environ.get("SYNASPI_BACKEND_LOG") else None)
+        self.proc = subprocess.Popen([PROBE], cwd=HERE if os.path.isdir(os.path.join(HERE, "driver")) else "/",
+                                     env=env, pass_fds=(child.fileno(),), stdout=out, stderr=subprocess.STDOUT
+                                     if os.environ.get("SYNASPI_BACKEND_LOG") else None, **drop)
         child.close()
         self.sock = parent
         self.ready = False
