@@ -5,6 +5,7 @@
 #include <tudor/log.h>
 #include "loader.h"
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include "stub.h"
 #include "winapi/api.h"
@@ -170,6 +171,22 @@ static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *wha
 /* il driver non aspetta il sollevamento del dito: pausa per lasciare il tempo */
 static void lift_pause(void) { sleep(2); }
 
+/* registro interno del driver (fcn 0x180057820: file sorgente, riga, livello), normalmente
+ * spento: con SYNASPI_DRVLOG=1 lo deviamo qui per vedere dove falliscono le funzioni */
+static __winfnc void drv_internal_log(const char *file, uint32_t line, uint32_t level) {
+    const char *f = file ? strrchr(file, '\\') : NULL;
+    log_info("[driver] %s:%u (livello %u)", f ? f + 1 : (file ? file : "?"), line, level & 0xff);
+}
+static void hook_driver_log(uint8_t *base) {
+    uint8_t *fn = base + 0x57820;
+    uintptr_t pg = (uintptr_t) fn & ~(uintptr_t) 0xfff;
+    if(mprotect((void *) pg, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC)) { log_warn("[driver] mprotect fallita"); return; }
+    uint64_t target = (uint64_t) (uintptr_t) drv_internal_log;
+    fn[0] = 0x48; fn[1] = 0xb8; memcpy(fn + 2, &target, 8); /* movabs rax, target */
+    fn[10] = 0xff; fn[11] = 0xe0;                            /* jmp rax */
+    log_info("[driver] registro interno deviato");
+}
+
 static int adapter_stage(void) {
     size_t size;
     uint8_t *data = read_file("driver/synaBscAdapter.dll", &size);
@@ -322,6 +339,7 @@ int main(int argc, char **argv) {
     winmodule_register(&drv_module);
     winmodule_set_cur(&drv_module);
     log_info("Driver caricato: %zu byte, base %p", size, img.base_addr);
+    if(getenv("SYNASPI_DRVLOG") && *getenv("SYNASPI_DRVLOG")) hook_driver_log(img.base_addr);
 
     if(img.entry_point) {
         log_info("Chiamo DllMain(PROCESS_ATTACH)...");
