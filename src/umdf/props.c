@@ -45,8 +45,10 @@ static void store_save(struct propstore *s) {
 static void store_load(struct propstore *s) {
     FILE *f = fopen(s->path, "r");
     if(!f) return;
-    char line[16384];
-    while(fgets(line, sizeof(line), f)) {
+    char *line = NULL;
+    size_t cap = 0;
+    /* getline: le righe possono essere lunghe (CalibrationData ~18 KB = ~37 KB di esadecimale) */
+    while(getline(&line, &cap, f) > 0) {
         char *name = strtok(line, "\t"), *vt = strtok(NULL, "\t"), *hex = strtok(NULL, "\n");
         if(!name || !vt) continue;
         struct prop *p = calloc(1, sizeof(*p));
@@ -58,6 +60,7 @@ static void store_load(struct propstore *s) {
         p->next = s->head;
         s->head = p;
     }
+    free(line);
     fclose(f);
 }
 
