@@ -113,14 +113,21 @@ static uint32_t real_ioctl(ULONG code, const void *in, size_t in_size, void *out
         if(!reset_req || in_size < 1) return 0x80070057;
         int v = *(const uint8_t *) in & 1;
         /* limite di sicurezza: il driver ripete all'infinito il ciclo reset/inizializzazione
-         * quando qualcosa fallisce; dopo SYNASPI_MAX_RESETS (predefinito 3) cicli ci si ferma */
+         * quando qualcosa fallisce; più di SYNASPI_MAX_RESETS (predefinito 3) reset entro
+         * 2 minuti -> ci si ferma. A finestra, non sull'intera vita del processo: il servizio
+         * gira per giorni e i ripristini occasionali dopo un'acquisizione fallita sono normali. */
         static int resets;
+        static double window_start;
         int max = getenv("SYNASPI_MAX_RESETS") ? atoi(getenv("SYNASPI_MAX_RESETS")) : 3;
-        if(v == 0 && ++resets > max) {
-            log_error("[HW] raggiunto il limite di %d reset: arresto per non ripetere i comandi all'infinito", max);
-            gpiod_line_request_set_value(reset_req, PIN_RESET, GPIOD_LINE_VALUE_ACTIVE);
-            fflush(NULL);
-            _exit(3);
+        if(v == 0) {
+            double t = now_ms();
+            if(resets == 0 || t - window_start > 120000.0) { resets = 0; window_start = t; }
+            if(++resets > max) {
+                log_error("[HW] %d reset in %.0f s: arresto per non ripetere i comandi all'infinito", resets, (t - window_start) / 1000.0);
+                gpiod_line_request_set_value(reset_req, PIN_RESET, GPIOD_LINE_VALUE_ACTIVE);
+                /* niente fflush(NULL): bloccherebbe se un altro thread tiene il lock di stdout */
+                _exit(3);
+            }
         }
         log_info("[HW] %10.1f pin di reset = %d", now_ms(), v);
         gpiod_line_request_set_value(reset_req, PIN_RESET, v ? GPIOD_LINE_VALUE_ACTIVE : GPIOD_LINE_VALUE_INACTIVE);
