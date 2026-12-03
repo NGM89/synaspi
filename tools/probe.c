@@ -351,6 +351,8 @@ static void srv_verify(struct srv_op *op) {
             srv_log("IdentifyFeatureSet -> 0x%08x, tipo %u, dito %u", hr, who.Type, sub);
             if(hr == 0 && who.Type == op->id.Type && !memcmp(&who.TemplateGuid, &op->id.TemplateGuid, 16)) ev("MATCH %u", sub);
             else if(hr == 0 || hr == WINBIO_E_UNKNOWN_ID || hr == WINBIO_E_NO_MATCH) ev("NOMATCH");
+            /* lettura di scarsa qualità (dito appoggiato a metà): si riprova come nella verifica */
+            else if(hr == 0x80098008 /* WINBIO_E_BAD_CAPTURE */ && ++fails < 4) { ev("RETRY retry-scan"); lift_pause(); continue; }
             else ev("FAIL identify-0x%08x", hr);
         }
         return;
