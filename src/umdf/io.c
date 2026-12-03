@@ -114,7 +114,16 @@ struct wdfreq {
     bool completed;
     pthread_mutex_t lock;
     pthread_cond_t cond;
+    /* annullamento (IWDFIoRequest::MarkCancelable / IRequestCallbackCancel::OnCancel) */
+    void *cancel_cb;
+    bool canceled, cancel_called;
 };
+
+/* richieste in arrivo ancora in attesa (per poterle annullare) */
+#define MAX_PENDING 16
+static struct wdfreq *pending[MAX_PENDING];
+static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef __winfnc void (*on_cancel_fn)(void *self, void *req);
 
 static __winfnc uint32_t cp_status(struct com_view *v) { return ((struct wdfreq *) v->obj->data)->status; }
 static __winfnc ULONG_PTR cp_info(struct com_view *v) { return ((struct wdfreq *) v->obj->data)->info; }
@@ -199,9 +208,48 @@ static __winfnc uint32_t req_retrieve_buf(struct com_view *mv, SIZE_T min, void 
 }
 static __winfnc uint32_t req_retrieve_in_buf(struct com_view *v, SIZE_T min, void **buf, SIZE_T *size) { return req_retrieve_buf(((struct wdfreq *) v->obj->data)->in_mem, min, buf, size); }
 static __winfnc uint32_t req_retrieve_out_buf(struct com_view *v, SIZE_T min, void **buf, SIZE_T *size) { return req_retrieve_buf(((struct wdfreq *) v->obj->data)->out_mem, min, buf, size); }
-static __winfnc void req_mark_cancelable(struct com_view *v, void *cb) { }
-static __winfnc uint32_t req_unmark_cancelable(struct com_view *v) { return S_OK; }
-static __winfnc BOOL req_is_canceled(struct com_view *v) { return FALSE; }
+static __winfnc void req_mark_cancelable(struct com_view *v, void *cb) {
+    struct wdfreq *r = v->obj->data;
+    pthread_mutex_lock(&r->lock);
+    bool now = r->canceled && !r->cancel_called;
+    if(now) r->cancel_called = true; else r->cancel_cb = cb;
+    pthread_mutex_unlock(&r->lock);
+    log_debug("[UMDF] MarkCancelable%s", now ? " (già annullata: OnCancel subito)" : "");
+    if(now && cb) ((on_cancel_fn) COM_VTBL(cb)[3])(cb, v);
+}
+static __winfnc uint32_t req_unmark_cancelable(struct com_view *v) {
+    struct wdfreq *r = v->obj->data;
+    pthread_mutex_lock(&r->lock);
+    bool called = r->cancel_called;
+    r->cancel_cb = NULL;
+    pthread_mutex_unlock(&r->lock);
+    return called ? 0x800703E3u /* HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) */ : S_OK;
+}
+static __winfnc BOOL req_is_canceled(struct com_view *v) { return ((struct wdfreq *) v->obj->data)->canceled; }
+
+/* annulla tutte le richieste in arrivo ancora pendenti: chiama l'OnCancel del driver */
+int umdf_cancel_pending(void) {
+    struct wdfreq *list[MAX_PENDING];
+    int n = 0;
+    log_debug("[UMDF] umdf_cancel_pending");
+    pthread_mutex_lock(&pending_lock);
+    for(int i = 0; i < MAX_PENDING; i++) if(pending[i]) list[n++] = pending[i];
+    pthread_mutex_unlock(&pending_lock);
+    int called = 0;
+    for(int i = 0; i < n; i++) {
+        struct wdfreq *r = list[i];
+        pthread_mutex_lock(&r->lock);
+        void *cb = NULL;
+        if(!r->completed && !r->canceled) {
+            r->canceled = true;
+            if(r->cancel_cb && !r->cancel_called) { cb = r->cancel_cb; r->cancel_called = true; r->cancel_cb = NULL; }
+        }
+        pthread_mutex_unlock(&r->lock);
+        log_info("[UMDF] annullo la richiesta IOCTL 0x%08x%s", r->ioctl, cb ? " (OnCancel del driver)" : " (non annullabile ora)");
+        if(cb) { ((on_cancel_fn) COM_VTBL(cb)[3])(cb, r->view); called++; }
+    }
+    return called;
+}
 static __winfnc ULONG req_pid(struct com_view *v) { return 4242; }
 static __winfnc uint32_t req_forward(struct com_view *v, struct com_view *queue) { log_debug("[UMDF] ForwardToIoQueue(%s)", queue->obj->name); return S_OK; }
 static __winfnc void req_get_file(struct com_view *v, void **out) { *out = NULL; }
@@ -385,6 +433,10 @@ uint32_t umdf_send_ioctl(ULONG code, const void *in, size_t in_size, void *out, 
     if(in_size) memcpy(((struct wdfmem *) r->in_mem->obj->data)->buf, in, in_size);
     r->out_mem = out_size ? umdf_create_memory(NULL, out_size) : NULL;
 
+    pthread_mutex_lock(&pending_lock);
+    int slot = -1;
+    for(int i = 0; i < MAX_PENDING; i++) if(!pending[i]) { pending[i] = r; slot = i; break; }
+    pthread_mutex_unlock(&pending_lock);
     log_info("[WinBio] -> IOCTL 0x%08x (in %zu, out %zu)", code, in_size, out_size);
     ((on_ioctl_fn) COM_VTBL(q->ioctl_cb)[3])(q->ioctl_cb, q->view, rv, code, in_size, out_size);
 
@@ -398,6 +450,7 @@ uint32_t umdf_send_ioctl(ULONG code, const void *in, size_t in_size, void *out, 
     }
     bool done = r->completed;
     pthread_mutex_unlock(&r->lock);
+    if(slot >= 0) { pthread_mutex_lock(&pending_lock); pending[slot] = NULL; pthread_mutex_unlock(&pending_lock); }
     if(!done) { log_warn("[WinBio] IOCTL 0x%08x non completato entro %d ms", code, timeout_ms); return 0x800705B4u; }
 
     if(out_size) memcpy(out, ((struct wdfmem *) r->out_mem->obj->data)->buf, out_size);

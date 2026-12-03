@@ -85,7 +85,12 @@ static NTSTATUS sensor_devctrl(void *ctx, OVERLAPPED *ovlp, ULONG code, const vo
     pthread_detach(t);
     return STATUS_SUCCESS;
 }
-static NTSTATUS sensor_cancel(void *ctx, OVERLAPPED *ovlp, void *op_ctx) { log_warn("[adattatore] annullamento richiesto"); return STATUS_SUCCESS; }
+static NTSTATUS sensor_cancel(void *ctx, OVERLAPPED *ovlp, void *op_ctx) {
+    /* NB: non chiamare umdf_cancel_pending() dentro gli argomenti di log_*: la macro tiene LOG_LOCK */
+    int n = umdf_cancel_pending();
+    log_info("[adattatore] annullamento richiesto: %d richieste passate all'OnCancel del driver", n);
+    return STATUS_SUCCESS;
+}
 static void sensor_cleanup(void *ctx, OVERLAPPED *ovlp, void *op_ctx) { }
 
 __winfnc DWORD WaitForSingleObject(HANDLE handle, DWORD timeout);
@@ -125,6 +130,15 @@ static void *test_reset_thread(void *arg) {
     return NULL;
 }
 
+static void *test_cancel_thread(void *arg) {
+    WINBIO_PIPELINE *pl = arg;
+    usleep(atoi(getenv("SYNASPI_TEST_CANCEL")) * 1000);
+    log_info("[collaudo] chiamo sensor->Cancel");
+    uint32_t hr = pl->SensorInterface->Cancel(pl);
+    log_info("[collaudo] sensor->Cancel -> 0x%08x", hr);
+    return NULL;
+}
+
 /* dopo un errore del dispositivo (non un dito letto male) il sensore va reinizializzato:
  * è quello che fa il servizio WinBio con IBIO_SENSOR_RESET */
 static void recover(WINBIO_PIPELINE *pl) {
@@ -157,6 +171,11 @@ static uint32_t capture_once(WINBIO_PIPELINE *pl, UCHAR purpose, const char *wha
     log_info("[cattura] %s: StartCapture -> 0x%08x", what, hr);
     if(hr) return hr;
     notify("👉 APPOGGIA il dito (%s)", what);
+    if(getenv("SYNASPI_TEST_CANCEL") && *getenv("SYNASPI_TEST_CANCEL")) {
+        pthread_t t;
+        pthread_create(&t, NULL, test_cancel_thread, pl);
+        pthread_detach(t);
+    }
     static int test_done;
     if(getenv("SYNASPI_TEST_RESET") && *getenv("SYNASPI_TEST_RESET") && !test_done++) {
         pthread_t t;

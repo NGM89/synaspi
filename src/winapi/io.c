@@ -169,7 +169,12 @@ __winfnc BOOL AreFileApisANSI() { return TRUE; }
 WINAPI(AreFileApisANSI)
 
 __winfnc BOOL CancelIoEx(HANDLE file, OVERLAPPED *ovlp) {
-    if(!ovlp) return TRUE;
+    if(!ovlp) {
+        /* NULL = annulla tutte le operazioni del file: lo passiamo alla funzione del file */
+        struct winfile *f = file ? (struct winfile *) file->data : NULL;
+        if(f && f->cancel_fnc) f->cancel_fnc(f->ctx, NULL, NULL);
+        return TRUE;
+    }
     winio_cancel_overlapped(ovlp);
     return TRUE;
 }

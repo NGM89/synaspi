@@ -102,4 +102,5 @@ extern const struct umdf_target_backend *umdf_target_backend;
 
 void hexdump(const char *prefix, const void *buf, size_t size);
 
+int umdf_cancel_pending(void);
 #endif
