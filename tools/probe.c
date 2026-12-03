@@ -316,6 +316,9 @@ static void srv_enroll(struct srv_op *op) {
     ev("ENROLLED");
 }
 
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static double last_result; /* istante dell'ultimo esito di verifica */
+
 static void srv_verify(struct srv_op *op) {
     WINBIO_PIPELINE *pl = op->pl;
     WINBIO_SENSOR_INTERFACE *sensor = pl->SensorInterface;
@@ -325,6 +328,10 @@ static void srv_verify(struct srv_op *op) {
     if(n == 0) { ev("FAIL no-enrolled-prints"); return; }
     UCHAR finger = op->finger;
     if(finger == 0 && n == 1) finger = subs[0];
+    /* dopo un esito pam_fprintd riparte subito con una nuova verifica, ma il dito è ancora
+     * appoggiato: leggere subito dà immagini rovinate e ripristini del sensore. Si aspetta
+     * che sia passato almeno 1,5 s dall'esito precedente, il tempo di sollevare il dito. */
+    for(double w; (w = last_result + 1.5 - now_s()) > 0 && !srv_cancel; ) usleep(w > 0.1 ? 100000 : (useconds_t) (w * 1e6));
     int fails = 0;
     for(;;) {
         int c = srv_capture(pl, WINBIO_PURPOSE_VERIFY, "verifica");
@@ -345,15 +352,22 @@ static void srv_verify(struct srv_op *op) {
             else if(hr == 0x80098008 /* WINBIO_E_BAD_CAPTURE */ && ++fails < 4) { ev("RETRY retry-scan"); lift_pause(); continue; }
             else ev("FAIL verify-0x%08x", hr);
         } else {
-            WINBIO_IDENTITY who = {0};
-            UCHAR sub = 0;
-            hr = engine->IdentifyFeatureSet(pl, &who, &sub, &payload, &psize, &hash, &hsize, &reject);
-            srv_log("IdentifyFeatureSet -> 0x%08x, tipo %u, dito %u", hr, who.Type, sub);
-            if(hr == 0 && who.Type == op->id.Type && !memcmp(&who.TemplateGuid, &op->id.TemplateGuid, 16)) ev("MATCH %u", sub);
-            else if(hr == 0 || hr == WINBIO_E_UNKNOWN_ID || hr == WINBIO_E_NO_MATCH) ev("NOMATCH");
-            /* lettura di scarsa qualità (dito appoggiato a metà): si riprova come nella verifica */
-            else if(hr == 0x80098008 /* WINBIO_E_BAD_CAPTURE */ && ++fails < 4) { ev("RETRY retry-scan"); lift_pause(); continue; }
-            else ev("FAIL identify-0x%08x", hr);
+            /* più dita: confronto con ciascuna (VerifyFeatureSet), la stessa strada collaudata
+             * del dito singolo; IdentifyFeatureSet rifiutava troppe letture buone */
+            UCHAR hit = 0;
+            uint32_t bad = 0;
+            for(int i = 0; i < n && !hit; i++) {
+                BOOLEAN match = 0;
+                payload = hash = NULL; psize = hsize = 0;
+                hr = engine->VerifyFeatureSet(pl, &op->id, subs[i], &match, &payload, &psize, &hash, &hsize, &reject);
+                srv_log("VerifyFeatureSet(dito %u) -> 0x%08x, corrispondenza %d", subs[i], hr, match);
+                if(hr == 0 && match) hit = subs[i];
+                else if(hr != WINBIO_E_NO_MATCH && !bad) bad = hr;
+            }
+            if(hit) ev("MATCH %u", hit);
+            else if(bad == 0x80098008 /* WINBIO_E_BAD_CAPTURE */ && ++fails < 4) { ev("RETRY retry-scan"); lift_pause(); continue; }
+            else if(!bad) ev("NOMATCH");
+            else ev("FAIL verify-0x%08x", bad);
         }
         return;
     }
@@ -361,7 +375,7 @@ static void srv_verify(struct srv_op *op) {
 
 static void *srv_worker(void *arg) {
     struct srv_op *op = arg;
-    if(!strcmp(op->cmd, "ENROLL")) srv_enroll(op); else srv_verify(op);
+    if(!strcmp(op->cmd, "ENROLL")) srv_enroll(op); else { srv_verify(op); last_result = now_s(); }
     free(op);
     srv_busy = 0;
     return NULL;
